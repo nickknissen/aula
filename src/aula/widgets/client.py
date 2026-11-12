@@ -21,6 +21,7 @@ from ..const import (
     EASYIQ_HOMEWORK_PATH,
     EASYIQ_PORTAL,
     EASYIQ_SWITCHCHILD_PATH,
+    EASYIQ_WEEKPLAN_TEXT_PATH,
     MEEBOOK_API,
     MIN_UDDANNELSE_API,
     SFOWEB_SSO_URL,
@@ -211,6 +212,24 @@ def _find_events(payload: Any) -> list[dict[str, Any]] | None:
                 if nested is not None:
                     return nested
     return None
+
+
+def _find_week_plan_text(payload: Any) -> str | None:
+    """Return the visible week text from a ``WeekPlan`` body, or None if unreadable.
+
+    The controller answers with one entry per class under ``WeekPlans``; the
+    visible one carries the text the week plan shows. ``None`` means the body
+    is not a shape we know, which is how an error answer arrives. A readable
+    body whose class has no visible text returns "", which is a real answer.
+    """
+    if not isinstance(payload, dict) or "WeekPlans" not in payload:
+        return None
+    for entry in payload.get("WeekPlans") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("IsVisible") and isinstance(entry.get("Text"), str) and entry["Text"].strip():
+            return entry["Text"]
+    return ""
 
 
 def _log_unreadable_body(source: str, payload: Any, **context: str) -> None:
@@ -1140,6 +1159,140 @@ class AulaWidgetsClient:
             for event in events
             if event.item_type in WEEKPLAN_ITEM_TYPES
         ]
+
+    async def get_easyiq_weekplan_text(
+        self,
+        *,
+        week: str,
+        session_uuid: str,
+        institution_filter: list[str],
+        child_id: str,
+        widget_id: str = WIDGET_EASYIQ_WEEKPLAN,
+        child_profile_id: str | None = None,
+        all_child_user_ids: list[str] | None = None,
+        all_institution_filter: list[str] | None = None,
+    ) -> str:
+        """Fetch a child's week plan's general text ("Generelt om ugen").
+
+        The calendar controllers only serve the lesson grid. The general text
+        the week plan shows lives in the portal's ``WeekPlan`` controller
+        instead, one entry per class, where the visible entry's ``Text`` is
+        what the week plan displays. Returns "" when the child's class has no
+        visible text this week, which is a normal state rather than a
+        failure.
+
+        Raises :class:`EasyIQChildNotInPortal` when the portal knows no such
+        child, which means they have no week plan rather than that anything
+        went wrong.
+        """
+        all_child_user_ids = all_child_user_ids or [child_id]
+        await self.ensure_easyiq_session(
+            all_institution_filter or institution_filter,
+            session_uuid,
+            all_child_user_ids,
+            widget_id,
+        )
+        easyiq_child_id = self.resolve_easyiq_child_id(child_id)
+        if easyiq_child_id is None and self._easyiq_children_known:
+            raise EasyIQChildNotInPortal(f"EasyIQ's portal lists no child matching {child_id}")
+        if not self._easyiq_children_known and len(all_child_user_ids) > 1:
+            raise RuntimeError(
+                "EasyIQ's portal did not identify the children; "
+                "cannot safely read data for an account with multiple children"
+            )
+
+        context = _EasyIQContext(
+            token=await self._api_client.get_widget_token(widget_id),
+            institution_filter=tuple(institution_filter),
+            guardian_login=session_uuid,
+            child_user_ids=tuple(all_child_user_ids),
+            widget_id=widget_id,
+            child_user_id=child_id,
+        )
+
+        async with self._easyiq_child_lock:
+            if easyiq_child_id is not None:
+                await self.switch_easyiq_child(easyiq_child_id, context)
+                await self.confirm_easyiq_session_child(
+                    self.resolve_easyiq_child_login(child_id) or "", context
+                )
+            return await self._read_easyiq_week_text(
+                context,
+                week=week,
+                child_profile_id=child_profile_id,
+                widget_id=widget_id,
+                easyiq_child_id=easyiq_child_id,
+            )
+
+    async def _read_easyiq_week_text(
+        self,
+        context: _EasyIQContext,
+        *,
+        week: str,
+        child_profile_id: str | None,
+        widget_id: str,
+        easyiq_child_id: str | None,
+    ) -> str:
+        """Read the ``WeekPlan`` controller, for the child the session is on.
+
+        Mirrors :meth:`_read_easyiq_week`'s identifier fallback: EasyIQ
+        answers 500 or 200-with-nothing for identifiers it does not
+        recognise, so the candidate ``(loginId, x-child)`` pairs are tried in
+        turn and the one that answers readably is remembered.
+        """
+        child_user_id = context.child_user_id
+        base_headers = self.easyiq_headers(context)
+        params = {"date": monday_of_week(week)}
+
+        first_empty: str | None = None
+        last_error: Exception | None = None
+        unreadable: list[Any] = []
+
+        for login_id, child_header in self.easyiq_identifier_variants(
+            child_profile_id,
+            child_user_id,
+            context.guardian_login,
+            easyiq_child_id,
+        ):
+            headers = {**base_headers, "x-child": child_header}
+            try:
+                payload = await self._transport.send(
+                    widget_id,
+                    "get",
+                    f"{EASYIQ_PORTAL}{EASYIQ_WEEKPLAN_TEXT_PATH}",
+                    params={**params, "loginId": login_id},
+                    headers=headers,
+                )
+            except Exception as e:  # noqa: BLE001
+                last_error = e
+                _LOGGER.debug(
+                    "EasyIQ %s rejected loginId=%s: %s", EASYIQ_WEEKPLAN_TEXT_PATH, login_id, e
+                )
+                continue
+
+            text = _find_week_plan_text(payload)
+            if text is None:
+                unreadable.append(payload)
+                continue
+            self._easyiq_identifiers[child_user_id] = [(login_id, child_header)]
+            if text:
+                return text
+            if first_empty is None:
+                first_empty = text
+
+        if unreadable:
+            _log_unreadable_body(
+                f"EasyIQ {EASYIQ_WEEKPLAN_TEXT_PATH}",
+                unreadable[0],
+                widget=widget_id,
+                child=child_user_id,
+                week=week,
+            )
+        if first_empty is not None:
+            return first_empty
+        if last_error is not None:
+            raise last_error
+        return ""
 
     async def get_easyiq_homework(
         self,
