@@ -17,6 +17,7 @@ from aula.const import (
     EASYIQ_HOMEWORK_PATH,
     EASYIQ_PORTAL,
     EASYIQ_SWITCHCHILD_PATH,
+    EASYIQ_WEEKPLAN_TEXT_PATH,
     MEEBOOK_API,
     MIN_UDDANNELSE_API,
     SYSTEMATIC_API,
@@ -43,6 +44,7 @@ EASYIQ_CHILDREN_URL = f"{EASYIQ_PORTAL}{EASYIQ_CHILDREN_PATH}"
 EASYIQ_SWITCHCHILD_URL = f"{EASYIQ_PORTAL}{EASYIQ_SWITCHCHILD_PATH}"
 EASYIQ_CALENDAR_URL = f"{EASYIQ_PORTAL}{EASYIQ_CALENDAR_PATH}"
 EASYIQ_HOMEWORK_URL = f"{EASYIQ_PORTAL}{EASYIQ_HOMEWORK_PATH}"
+EASYIQ_WEEKPLAN_TEXT_URL = f"{EASYIQ_PORTAL}{EASYIQ_WEEKPLAN_TEXT_PATH}"
 EASYIQ_WEEKPLANINFO_URL = f"{EASYIQ_API}/weekplaninfo"
 MEEBOOK_URL = f"{MEEBOOK_API}/relatedweekplan/all"
 
@@ -710,6 +712,90 @@ class TestWidgetsClient:
         assert appointments[0].owner_name == "Lærer Et"
         assert appointments[0].is_all_day is True
         assert appointments[0].is_notice is True
+
+    @pytest.mark.asyncio
+    async def test_get_easyiq_weekplan_text_reads_the_visible_class_entry(self, client, http):
+        http.route(
+            EASYIQ_WEEKPLAN_TEXT_URL,
+            HttpResponse(
+                200,
+                {
+                    "WeekPlans": [
+                        {
+                            "ActivityName": "1B",
+                            "Text": "<p>Matematik: nyt forløb</p>",
+                            "IsVisible": True,
+                            "Beskrivelse": "Generelt om ugen",
+                        }
+                    ]
+                },
+            ),
+        )
+
+        text = await client.widgets.get_easyiq_weekplan_text(
+            week="2026-W09",
+            session_uuid="guardian-1",
+            institution_filter=["inst-1"],
+            child_id="child-user-1",
+            child_profile_id="4242",
+        )
+
+        assert text == "<p>Matematik: nyt forløb</p>"
+        [request] = http.requests_to(EASYIQ_WEEKPLAN_TEXT_URL)
+        assert request.params["loginId"] == "4242"
+        assert request.headers["x-child"] == "child-user-1"
+
+    @pytest.mark.asyncio
+    async def test_get_easyiq_weekplan_text_empty_when_no_visible_text(self, client, http):
+        """A week without a general text is a normal state, not a failure."""
+        http.route(
+            EASYIQ_WEEKPLAN_TEXT_URL,
+            HttpResponse(
+                200, {"WeekPlans": [{"ActivityName": "1B", "Text": "", "IsVisible": True}]}
+            ),
+        )
+
+        text = await client.widgets.get_easyiq_weekplan_text(
+            week="2026-W09",
+            session_uuid="guardian-1",
+            institution_filter=["inst-1"],
+            child_id="child-user-1",
+            child_profile_id="4242",
+        )
+
+        assert text == ""
+
+    @pytest.mark.asyncio
+    async def test_get_easyiq_weekplan_text_warns_on_an_unreadable_body(self, client, http, caplog):
+        http.route(
+            EASYIQ_WEEKPLAN_TEXT_URL,
+            HttpResponse(200, {"ErrorCode": "1", "ErrorDescription": "No license for this school"}),
+        )
+
+        with caplog.at_level(logging.WARNING):
+            text = await client.widgets.get_easyiq_weekplan_text(
+                week="2026-W09",
+                session_uuid="guardian-1",
+                institution_filter=["inst-1"],
+                child_id="child-user-1",
+                child_profile_id="4242",
+            )
+
+        assert text == ""
+        assert "returned no readable data" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_get_easyiq_weekplan_text_raises_for_a_child_not_in_the_portal(self, client):
+        client.widgets._easyiq_children_known = True
+
+        with pytest.raises(EasyIQChildNotInPortal):
+            await client.widgets.get_easyiq_weekplan_text(
+                week="2026-W09",
+                session_uuid="guardian-1",
+                institution_filter=["inst-1"],
+                child_id="child-user-1",
+                child_profile_id="4242",
+            )
 
     @pytest.mark.asyncio
     async def test_get_easyiq_weekplan_falls_back_when_the_api_returns_nothing(self, client, http):
