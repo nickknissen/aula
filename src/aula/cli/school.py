@@ -14,6 +14,7 @@ from ..utils.output import (
     echo,
     format_post_lines,
     format_row,
+    hide_alias_contact_details,
     output_json,
     print_empty,
     print_error,
@@ -419,6 +420,7 @@ async def contacts(ctx, group_id, parents, profile_type, page):
             echo("Specify one with --group-id <ID>, or use --parents for other parents.")
             return
 
+        result = hide_alias_contact_details(result)
         if output_json(ctx, result):
             return
 

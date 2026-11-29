@@ -182,6 +182,53 @@ def sort_contact_rows(rows: list[ContactRow]) -> list[ContactRow]:
     return sorted(rows, key=lambda row: (danish_sort_key(row.child), danish_sort_key(row.guardian)))
 
 
+#: Contact fields Aula's contacts page never shows for an alias profile.
+ALIAS_HIDDEN_FIELDS = (
+    "mobilePhoneNumber",
+    "homePhoneNumber",
+    "workPhoneNumber",
+    "email",
+    "address",
+)
+
+#: The first name Aula gives a profile with name and address protection.
+ALIAS_FIRST_NAME = "Alias-fornavn"
+
+
+def _is_alias(entry: dict[str, Any]) -> bool:
+    # Aula leaves the ``alias`` flag false on these profiles, so the
+    # placeholder name is the reliable sign.
+    return bool(entry.get("alias")) or entry.get("firstName") == ALIAS_FIRST_NAME
+
+
+def _without_alias_details(entry: dict[str, Any]) -> dict[str, Any]:
+    if not _is_alias(entry):
+        return entry
+    return {**entry, **dict.fromkeys(ALIAS_HIDDEN_FIELDS)}
+
+
+def hide_alias_contact_details(contacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Clear phone, email and address of alias profiles, as Aula's contacts page does.
+
+    An alias is a person with name and address protection. Aula still sends
+    their phone numbers and email in ``profiles.getContactlist``. Covers the
+    contacts themselves and their ``relations``. The input is not changed.
+    """
+    hidden: list[dict[str, Any]] = []
+    for item in contacts:
+        item = _without_alias_details(item)
+        relations = item.get("relations")
+        if isinstance(relations, list):
+            item = {
+                **item,
+                "relations": [
+                    _without_alias_details(r) if isinstance(r, dict) else r for r in relations
+                ],
+            }
+        hidden.append(item)
+    return hidden
+
+
 def scope_relations_to_children(
     contacts: list[dict[str, Any]],
     group_children: list[dict[str, Any]],
