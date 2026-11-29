@@ -4,6 +4,7 @@ import datetime
 
 from aula.models.notification import Notification
 from aula.utils.output import (
+    ALIAS_HIDDEN_FIELDS,
     ContactRow,
     build_contact_rows,
     build_contact_table,
@@ -17,6 +18,7 @@ from aula.utils.output import (
     format_record_lines,
     format_report_intro_lines,
     format_row,
+    hide_alias_contact_details,
     print_error,
     scope_relations_to_children,
     sort_contact_rows,
@@ -376,6 +378,64 @@ class TestScopeRelationsToChildren:
         item = {"fullName": "Ansat Et", "role": "employee", "relations": []}
 
         assert scope_relations_to_children([item], [{"id": 1}]) == [item]
+
+
+class TestHideAliasContactDetails:
+    @staticmethod
+    def _alias(**extra):
+        return {
+            "fullName": "Alias-fornavn Alias-efternavn",
+            "firstName": "Alias-fornavn",
+            "role": "guardian",
+            "alias": False,
+            "mobilePhoneNumber": "10000009",
+            "homePhoneNumber": "10000008",
+            "workPhoneNumber": "10000007",
+            "email": "alias@example.com",
+            "address": _address("Ukendt", 1000, "Testby"),
+            **extra,
+        }
+
+    def test_blanks_an_alias_found_by_its_placeholder_name(self):
+        (row,) = hide_alias_contact_details([self._alias()])
+
+        assert {key: row[key] for key in ALIAS_HIDDEN_FIELDS} == dict.fromkeys(ALIAS_HIDDEN_FIELDS)
+        assert row["fullName"] == "Alias-fornavn Alias-efternavn"
+
+    def test_blanks_an_alias_found_by_its_flag(self):
+        (row,) = hide_alias_contact_details([self._alias(firstName="Navn", alias=True)])
+
+        assert row["mobilePhoneNumber"] is None
+
+    def test_blanks_an_alias_relation(self):
+        child = {"fullName": "Barn Et", "role": "child", "relations": [self._alias()]}
+
+        (row,) = hide_alias_contact_details([child])
+
+        assert row["relations"][0]["email"] is None
+        assert row["fullName"] == "Barn Et"
+
+    def test_leaves_other_contacts_alone(self):
+        guardian = {"fullName": "Værge Et", "role": "guardian", "mobilePhoneNumber": "10000001"}
+        child = {"fullName": "Barn Et", "role": "child", "relations": [guardian]}
+
+        assert hide_alias_contact_details([guardian, child]) == [guardian, child]
+
+    def test_does_not_mutate_the_input(self):
+        alias = self._alias()
+        child = {"fullName": "Barn Et", "role": "child", "relations": [self._alias()]}
+
+        hide_alias_contact_details([alias, child])
+
+        assert alias["mobilePhoneNumber"] == "10000009"
+        assert child["relations"][0]["mobilePhoneNumber"] == "10000009"
+
+    def test_an_alias_row_has_no_phone_or_address_in_the_table(self):
+        child = {"fullName": "Barn Et", "role": "child", "relations": [self._alias()]}
+
+        (row,) = build_contact_rows(hide_alias_contact_details([child])[0])
+
+        assert (row.phone, row.address) == ("", "")
 
 
 class TestFormatNotificationLines:

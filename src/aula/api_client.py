@@ -2300,6 +2300,12 @@ class AulaApiClient:
         ``page`` or ``order`` answers HTTP 400, as does ``page=0`` (pages are
         1-based).
 
+        The rows come back raw. Aula already leaves out contact details when a
+        person has not consented to show them, but an alias profile (a person
+        with name and address protection, ``firstName`` ``Alias-fornavn``)
+        still carries phone numbers and email that Aula's own contacts page
+        hides. ``aula.utils.output.hide_alias_contact_details`` clears them.
+
         Args:
             group_id: Group to list contacts for.
             page: 1-based page number; each page holds up to 20 contacts.
