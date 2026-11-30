@@ -28,6 +28,7 @@ from ..const import (
     USER_AGENT,
 )
 from ..utils.diagnostics import credential_logger, diagnostic_url
+from ._utils import extract_form_data, parse_form
 from .browser_client import BrowserClient
 from .exceptions import (
     MitIDAuthError,
@@ -89,39 +90,6 @@ def _page_message(soup: BeautifulSoup) -> str:
             if text:
                 return text
     return ""
-
-
-def _extract_form_data(soup: BeautifulSoup) -> tuple[str, dict[str, str]]:
-    """Extract the action URL and hidden input values from the first form on a page.
-
-    Raises:
-        SAMLError: If no form or action attribute is found.
-    """
-    form = soup.find("form")
-    if not isinstance(form, Tag):
-        raise SAMLError("No form found in page")
-    return _form_data(form)
-
-
-def _form_data(form: Tag) -> tuple[str, dict[str, str]]:
-    """Extract the action URL and input values from a form.
-
-    Raises:
-        SAMLError: If the form has no action attribute.
-    """
-    action = form.get("action", "")
-    if not action:
-        raise SAMLError("Form has no action attribute")
-
-    data: dict[str, str] = {}
-    for inp in form.find_all("input"):
-        if not isinstance(inp, Tag):
-            continue
-        name = str(inp.get("name", ""))
-        if name:
-            data[name] = str(inp.get("value", ""))
-
-    return str(action), data
 
 
 def _broker_page_error(soup: BeautifulSoup, response: httpx.Response) -> SAMLError:
@@ -419,7 +387,7 @@ class MitIDAuthClient:
 
     async def _handle_broker_page(self, soup: BeautifulSoup) -> dict[str, str]:
         """Handle the broker page for MitID selection."""
-        action, form_data = _extract_form_data(soup)
+        action, form_data = extract_form_data(soup)
 
         _LOGGER.debug("Submitting MitID selection form to %s", diagnostic_url(action))
         form_data["selectedIdp"] = "nemlogin3"
@@ -689,7 +657,7 @@ class MitIDAuthClient:
         if not isinstance(form, Tag):
             raise _broker_page_error(soup, response)
 
-        action, form_data = _form_data(form)
+        action, form_data = parse_form(form)
         action = urljoin(str(response.url), action)
         if _ROLE_FIELD in form_data:
             form_data[_ROLE_FIELD] = _GUARDIAN_ROLE
@@ -748,7 +716,7 @@ class MitIDAuthClient:
         if not isinstance(form, Tag):
             return response
 
-        action, form_data = _form_data(form)
+        action, form_data = parse_form(form)
         action = urljoin(str(response.url), action)
         _LOGGER.debug("Submitting broker confirmation page to %s", diagnostic_url(action))
         return await self._post(action, data=form_data)

@@ -1,9 +1,16 @@
 import asyncio
 import base64
 import json
-from dataclasses import dataclass
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
+from urllib.parse import urljoin
 
+from bs4 import BeautifulSoup, Tag
+
+from ..auth._utils import parse_form
+from ..auth.exceptions import SAMLError
 from ..const import (
     CICERO_API,
     DOCENDO_API,
@@ -16,18 +23,21 @@ from ..const import (
     EASYIQ_SWITCHCHILD_PATH,
     MEEBOOK_API,
     MIN_UDDANNELSE_API,
+    SFOWEB_SSO_URL,
     SYSTEMATIC_API,
     WIDGET_DOCENDO,
     WIDGET_EASYIQ_HOMEWORK,
     WIDGET_EASYIQ_WEEKPLAN,
     WIDGET_HUSKELISTEN,
     WIDGET_MEEBOOK,
+    WIDGET_SFOWEB,
 )
-from ..http import HttpClient
+from ..http import HttpClient, HttpResponse, ProviderAuthenticationError
 from ..models import (
     HOMEWORK_ITEM_TYPES,
     WEEKPLAN_ITEM_TYPES,
     Appointment,
+    Child,
     DocendoWeekPlan,
     EasyIQCalendarEvent,
     EasyIQHomework,
@@ -36,11 +46,16 @@ from ..models import (
     MomoUserCourses,
     MUTask,
     MUWeeklyPerson,
+    SfoWebChild,
+    SfoWebStatus,
     UserReminders,
 )
+from ..utils.dates import aula_today
 from ..utils.diagnostics import compact_payload_for_log, credential_logger, describe_payload
 from ..utils.week import monday_of_week
+from ._sso import MAX_SAML_HOPS, SSO_HEADERS, find_saml_form
 from ._transport import ProviderTransport
+from .context import WidgetContext
 
 _LOGGER = credential_logger(__name__)
 
@@ -74,6 +89,24 @@ class EasyIQChildNotInPortal(Exception):
     (issue #68), so this is raised instead and callers report it as the
     absence it is.
     """
+
+
+class SfoWebWrongChildSession(Exception):
+    """SFOweb shows a different child than the one just switched to.
+
+    Switching child changes state on SFOweb's server, so a page for the wrong
+    child would put one child's status under another child's id (issue #68).
+    Every page names its child in the "report sick" button, and this is raised
+    when that is not the child asked for.
+    """
+
+
+class SfoWebNotSignedIn(Exception):
+    """SFOweb showed no signed-in page even right after signing on."""
+
+
+class _SfoWebSessionEnded(Exception):
+    """The kept SFOweb session no longer works, so it is time to sign on again."""
 
 
 @dataclass(frozen=True)
@@ -200,6 +233,79 @@ def _log_unreadable_body(source: str, payload: Any, **context: str) -> None:
     )
 
 
+_SFOWEB_SWITCH = {
+    "tx_tmsfo_pi1[requestedpage]": "F_News",
+    "tx_tmsfo_pi1[formdata][action]": "",
+}
+"""What SFOweb's child picker posts in ``form_topmenu``, besides the child's selector."""
+
+_SFOWEB_NEWS = {
+    "tx_tmsfo_pi1[requestedpage]": "F_News",
+    "tx_tmsfo_pi1[formdata][action]": "/guardian/news",
+    "tx_tmsfo_pi1[formdata][submenu]": "",
+}
+"""What SFOweb's menu posts in ``form_submenu`` to open the start page again."""
+
+_SFOWEB_ACTIVE_CHILD = re.compile(r"sickAjax\('(?P<id>\d+)',\s*'(?P<name>[^']*)'")
+
+
+def _require_sfoweb_session(page: HttpResponse) -> None:
+    """Raise :class:`_SfoWebSessionEnded` unless ``page`` is a signed-in SFOweb page.
+
+    Every signed-in page carries the navigation form ``form_topmenu``. The login
+    and SAML pages SFOweb answers with once its session has ended do not.
+    """
+    if BeautifulSoup(page.text, "html.parser").find("form", id="form_topmenu") is None:
+        raise _SfoWebSessionEnded("SFOweb answered with a page that is not signed in")
+
+
+def _active_sfoweb_child(html: str) -> tuple[str, str] | None:
+    """Return SFOweb's id and short name for the child a page is about.
+
+    The page's "report sick" button names that child: ``sickAjax('<id>', '<name>', …)``.
+    """
+    match = _SFOWEB_ACTIVE_CHILD.search(html)
+    return (match["id"], match["name"]) if match else None
+
+
+def _sfoweb_status(page: HttpResponse, child_id: str, name: str) -> SfoWebStatus:
+    """Read a child's status from a signed-in page, and log a page without one."""
+    status = SfoWebStatus.from_html(page.text)
+    if status is None:
+        _log_unreadable_body("SFOweb", page.text, sfoweb_child_id=child_id)
+        status = SfoWebStatus(state=None)
+    return replace(status, sfoweb_child_id=child_id, name=name)
+
+
+def _bind_aula_children(
+    statuses: dict[str, SfoWebStatus], children: Sequence[Child]
+) -> dict[str, SfoWebStatus]:
+    """Set ``aula_child_id`` where exactly one Aula child has the same full name.
+
+    SFOweb knows no Aula ids, so the name is all there is to go on. A status
+    with no such child, or several, keeps ``aula_child_id=None`` and is logged
+    by id only, and the other children keep their match.
+    """
+    ids_by_name: dict[str, list[int]] = {}
+    for child in children:
+        ids_by_name.setdefault(_full_name(child.name), []).append(child.id)
+    bound: dict[str, SfoWebStatus] = {}
+    for sfoweb_id, status in statuses.items():
+        matches = ids_by_name.get(_full_name(status.name or ""), [])
+        if len(matches) != 1:
+            _LOGGER.warning(
+                "SFOweb child %s matches %d Aula children by name; aula_child_id left unset",
+                sfoweb_id,
+                len(matches),
+            )
+        bound[sfoweb_id] = replace(status, aula_child_id=matches[0] if len(matches) == 1 else None)
+    return bound
+
+
+def _full_name(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
 class _WidgetRequestClient(Protocol):
     @property
     def http_client(self) -> HttpClient: ...
@@ -214,6 +320,16 @@ class _WidgetRequestClient(Protocol):
         *,
         force: bool = False,
     ) -> bool: ...
+
+    async def _request_with_version_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        json: object | None = None,
+    ) -> HttpResponse: ...
 
 
 class AulaWidgetsClient:
@@ -246,6 +362,160 @@ class AulaWidgetsClient:
         # children read concurrently would interleave and each could be
         # answered with the other's data.
         self._easyiq_child_lock = asyncio.Lock()
+        # Switching child in SFOweb changes its server-side session state too,
+        # so a switch and the read it selects for hold this lock together.
+        self._sfoweb_lock = asyncio.Lock()
+        self._sfoweb_page: HttpResponse | None = None
+
+    async def _open_widget_sso(
+        self,
+        widget_id: str,
+        action_url: str,
+        context: WidgetContext,
+        *,
+        assurance_level: str = "3",
+    ) -> HttpResponse:
+        """Sign in to a widget provider through Aula's SSO form and return its first page.
+
+        Posts the form Aula's portal posts when a guardian opens the widget, then
+        follows the provider's SAML forms (``SAMLRequest`` and ``SAMLResponse``)
+        as a browser would. Every request goes through :class:`ProviderTransport`,
+        so nothing is retried: a SAML message may only be accepted once. A caller
+        that needs a fresh provider session starts the sign-on over.
+
+        Raises:
+            SAMLError: If a redirect was not followed, a SAML form is malformed,
+                or the sign-on is still passing SAML forms after ``MAX_SAML_HOPS``.
+        """
+        today = aula_today().isocalendar()
+        form = {
+            "sessionUUID": context.session_uuid,
+            "isMobileApp": "false",
+            "aulaToken": await self._api_client.get_widget_token(widget_id),
+            "assuranceLevel": assurance_level,
+            "userProfile": "guardian",
+            "childFilter": ",".join(context.child_filter),
+            "institutionFilter": ",".join(context.institution_filter),
+            "group": "",
+            "currentWeekNumber": f"{today.year}-W{today.week}",
+        }
+        resp = await self._transport.post_form(widget_id, action_url, form, headers=SSO_HEADERS)
+        for hop in range(MAX_SAML_HOPS + 1):
+            if 300 <= resp.status_code < 400:
+                raise SAMLError(
+                    f"Widget {widget_id} sign-on stopped at a redirect that was not "
+                    f"followed (HTTP {resp.status_code})"
+                )
+            saml_form = find_saml_form(resp.text)
+            if saml_form is None:
+                return resp
+            if hop == MAX_SAML_HOPS:
+                break
+            action, fields = saml_form
+            resp = await self._transport.post_form(
+                widget_id, urljoin(resp.url, action), fields, headers=SSO_HEADERS
+            )
+        raise SAMLError(
+            f"Widget {widget_id} sign-on did not finish within {MAX_SAML_HOPS} SAML forms"
+        )
+
+    async def get_sfoweb_children_status(
+        self, context: WidgetContext, children: Sequence[Child]
+    ) -> dict[str, SfoWebStatus]:
+        """Return the SFOweb status of every child SFOweb shows, keyed by SFOweb child id.
+
+        SFOweb knows no Aula ids, so a status gets ``aula_child_id`` from the
+        child in ``children`` with exactly the same full name. A status with no
+        such child, or several, keeps ``aula_child_id=None`` and is logged; the
+        other children still get theirs.
+
+        The SFOweb session is kept between calls and signed on again only when
+        SFOweb no longer accepts it. Switching child changes state on SFOweb's
+        server, so switches and reads share one lock, and every page must show
+        the child that was switched to (issue #68).
+
+        Raises:
+            SfoWebNotSignedIn: If SFOweb shows no signed-in page even right after
+                signing on.
+            SfoWebWrongChildSession: If a page shows another child than the one
+                switched to.
+        """
+        async with self._sfoweb_lock:
+            if self._sfoweb_page is not None:
+                try:
+                    statuses = await self._read_sfoweb_statuses(self._sfoweb_page, fresh=False)
+                except _SfoWebSessionEnded, ProviderAuthenticationError:
+                    _LOGGER.debug("SFOweb session has ended, signing on again")
+                    self._sfoweb_page = None
+                else:
+                    return _bind_aula_children(statuses, children)
+            page = await self._open_widget_sso(WIDGET_SFOWEB, SFOWEB_SSO_URL, context)
+            try:
+                statuses = await self._read_sfoweb_statuses(page, fresh=True)
+            except _SfoWebSessionEnded as err:
+                self._sfoweb_page = None
+                raise SfoWebNotSignedIn(
+                    "SFOweb shows no signed-in page right after signing on"
+                ) from err
+            return _bind_aula_children(statuses, children)
+
+    async def _read_sfoweb_statuses(
+        self, page: HttpResponse, *, fresh: bool
+    ) -> dict[str, SfoWebStatus]:
+        """Read every child's status, starting from an SFOweb page.
+
+        Called with :attr:`_sfoweb_lock` held. ``fresh`` means ``page`` came
+        straight from signing on. Raises :class:`_SfoWebSessionEnded` as soon as
+        SFOweb answers with a page that is not signed in.
+        """
+        if fresh:
+            _require_sfoweb_session(page)
+            self._sfoweb_page = page
+        children = SfoWebChild.from_html(page.text)
+        if not children:
+            # With one child SFOweb shows no picker, and every page is that child's.
+            if not fresh:
+                page = await self._post_sfoweb_form(page, "form_submenu", _SFOWEB_NEWS)
+                _require_sfoweb_session(page)
+                self._sfoweb_page = page
+            active = _active_sfoweb_child(page.text)
+            if active is None:
+                _log_unreadable_body("SFOweb", page.text, reason="no child picker and no child")
+                return {}
+            child_id, name = active
+            return {child_id: _sfoweb_status(page, child_id, name)}
+
+        statuses: dict[str, SfoWebStatus] = {}
+        for child in children:
+            page = await self._post_sfoweb_form(
+                page,
+                "form_topmenu",
+                {**_SFOWEB_SWITCH, "tx_tmsfo_pi1[formdata][topmenu]": child.selector},
+            )
+            _require_sfoweb_session(page)
+            self._sfoweb_page = page
+            active = _active_sfoweb_child(page.text)
+            if active is None or active[0] != child.sfoweb_child_id:
+                raise SfoWebWrongChildSession(
+                    f"SFOweb shows child {active[0] if active else None} "
+                    f"after switching to {child.sfoweb_child_id}"
+                )
+            statuses[child.sfoweb_child_id] = _sfoweb_status(
+                page, child.sfoweb_child_id, child.name
+            )
+        return statuses
+
+    async def _post_sfoweb_form(
+        self, page: HttpResponse, form_id: str, fields: dict[str, str]
+    ) -> HttpResponse:
+        """Submit one of SFOweb's navigation forms the way its page script does."""
+        form = BeautifulSoup(page.text, "html.parser").find("form", id=form_id)
+        if not isinstance(form, Tag):
+            raise _SfoWebSessionEnded(f"SFOweb page has no {form_id}")
+        action, data = parse_form(form)
+        return await self._transport.post_form(
+            WIDGET_SFOWEB, urljoin(page.url, action), {**data, **fields}, headers=SSO_HEADERS
+        )
 
     async def get_mu_tasks(
         self,

@@ -88,3 +88,72 @@ async def test_the_debug_log_names_the_call_and_redacts_the_body(caplog):
     assert WIDGET_TOKEN not in text
     assert "session-1" not in text
     assert "hunter2" not in text
+
+
+FORM_URL = "https://provider.example/sso/acs"
+
+
+def _form_transport(*answers: HttpResponse) -> tuple[ProviderTransport, FakeHttpClient]:
+    http = FakeHttpClient()
+    http.route(FORM_URL, *answers)
+    return ProviderTransport(http), http
+
+
+@pytest.mark.asyncio
+async def test_post_form_sends_the_fields_and_returns_the_whole_response():
+    transport, http = _form_transport(HttpResponse(200, None, text="<html>ok</html>"))
+
+    resp = await transport.post_form(
+        "0053",
+        FORM_URL,
+        {"SAMLResponse": "assertion", "RelayState": "state"},
+        headers={"Accept": "text/html"},
+    )
+
+    assert resp.text == "<html>ok</html>"
+    [request] = http.requests
+    assert (request.method, request.url) == ("post", FORM_URL)
+    assert request.data == {"SAMLResponse": "assertion", "RelayState": "state"}
+    assert request.json is None
+    assert request.headers == {"Accept": "text/html"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_refused_form_raises_provider_authentication_error_once(status):
+    transport, http = _form_transport(HttpResponse(status, None), HttpResponse(200, None))
+
+    with pytest.raises(ProviderAuthenticationError) as exc_info:
+        await transport.post_form("0053", FORM_URL, {"SAMLResponse": "assertion"})
+
+    assert exc_info.value.widget_id == "0053"
+    assert len(http.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "error"), [(404, AulaNotFoundError), (503, AulaServerError)])
+async def test_a_failed_form_is_never_resent(status, error):
+    transport, http = _form_transport(HttpResponse(status, None), HttpResponse(200, None))
+
+    with pytest.raises(error):
+        await transport.post_form("0053", FORM_URL, {"SAMLResponse": "assertion"})
+
+    assert len(http.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_form_log_names_the_call_but_not_the_fields(caplog):
+    transport, _ = _form_transport(HttpResponse(200, None, text="<html></html>"))
+
+    with caplog.at_level(logging.DEBUG, logger="aula.widgets._transport"):
+        await transport.post_form(
+            "0053",
+            f"{FORM_URL}?SAMLRequest=request-in-query",
+            {"aulaToken": WIDGET_TOKEN, "SAMLResponse": "assertion-value"},
+        )
+
+    text = caplog.text
+    assert f"POST {FORM_URL} widget=0053 form -> 200" in text
+    assert WIDGET_TOKEN not in text
+    assert "assertion-value" not in text
+    assert "request-in-query" not in text
