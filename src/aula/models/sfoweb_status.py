@@ -35,7 +35,7 @@ class SfoWebStatus(AulaDataClass):
     after the child has gone home, so ``check_in_time`` is ``None`` then.
 
     The widgets client also fills in SFOweb's id and name for the child, and
-    ``aula_child_id`` when exactly one Aula child has the same full name.
+    ``aula_child_id`` when exactly one Aula child has the same name.
     """
 
     state: SfoWebState | None

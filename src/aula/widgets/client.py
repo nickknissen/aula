@@ -280,18 +280,25 @@ def _sfoweb_status(page: HttpResponse, child_id: str, name: str) -> SfoWebStatus
 def _bind_aula_children(
     statuses: dict[str, SfoWebStatus], children: Sequence[Child]
 ) -> dict[str, SfoWebStatus]:
-    """Set ``aula_child_id`` where exactly one Aula child has the same full name.
+    """Set ``aula_child_id`` where exactly one Aula child has the same name.
 
-    SFOweb knows no Aula ids, so the name is all there is to go on. A status
-    with no such child, or several, keeps ``aula_child_id=None`` and is logged
-    by id only, and the other children keep their match.
+    SFOweb knows no Aula ids, so the name is all there is to go on. With its
+    child picker SFOweb shows full names, which must match. A family with one
+    child gets no picker, and the page names that child by its first names
+    only (in the report-sick call), so a lone status also matches the Aula
+    child whose name starts with those. A status with no such child, or
+    several, keeps ``aula_child_id=None`` and is logged by id only, and the
+    other children keep their match.
     """
-    ids_by_name: dict[str, list[int]] = {}
-    for child in children:
-        ids_by_name.setdefault(_full_name(child.name), []).append(child.id)
+    lone = len(statuses) == 1
     bound: dict[str, SfoWebStatus] = {}
     for sfoweb_id, status in statuses.items():
-        matches = ids_by_name.get(_full_name(status.name or ""), [])
+        words = _name_words(status.name or "")
+        matches = [child.id for child in children if _name_words(child.name) == words]
+        if not matches and lone and words:
+            matches = [
+                child.id for child in children if _name_words(child.name)[: len(words)] == words
+            ]
         if len(matches) != 1:
             _LOGGER.warning(
                 "SFOweb child %s matches %d Aula children by name; aula_child_id left unset",
@@ -302,8 +309,8 @@ def _bind_aula_children(
     return bound
 
 
-def _full_name(name: str) -> str:
-    return " ".join(name.split()).casefold()
+def _name_words(name: str) -> list[str]:
+    return name.casefold().split()
 
 
 class _WidgetRequestClient(Protocol):
@@ -320,16 +327,6 @@ class _WidgetRequestClient(Protocol):
         *,
         force: bool = False,
     ) -> bool: ...
-
-    async def _request_with_version_retry(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str] | None = None,
-        params: dict[str, Any] | None = None,
-        json: object | None = None,
-    ) -> HttpResponse: ...
 
 
 class AulaWidgetsClient:
@@ -425,7 +422,7 @@ class AulaWidgetsClient:
         """Return the SFOweb status of every child SFOweb shows, keyed by SFOweb child id.
 
         SFOweb knows no Aula ids, so a status gets ``aula_child_id`` from the
-        child in ``children`` with exactly the same full name. A status with no
+        child in ``children`` with the same name. A status with no
         such child, or several, keeps ``aula_child_id=None`` and is logged; the
         other children still get theirs.
 

@@ -221,11 +221,13 @@ async def test_one_child_without_a_picker_reads_the_page_and_reopens_it_next_tim
         sign_on=(_page(ANNA, "Kommet kl. 07:40", picker=()),),
     )
 
-    first = await _read(client)
-    second = await _read(client)
+    one_child = [_child(1001, "Barn Et")]
+    first = await _read(client, one_child)
+    second = await _read(client, one_child)
 
     assert first["11111111"].state is SfoWebState.PRESENT
     assert second["11111111"].state is SfoWebState.CHECKED_OUT
+    assert first["11111111"].aula_child_id == second["11111111"].aula_child_id == 1001
     assert _switches(http) == []
     [reopen] = http.requests_to(SFOWEB)
     assert reopen.data["tx_tmsfo_pi1[requestedpage]"] == "F_News"
@@ -260,3 +262,15 @@ async def test_concurrent_reads_never_interleave_a_switch_and_its_read():
     for statuses in (first, second):
         assert statuses["11111111"].state is SfoWebState.NOT_PRESENT
         assert statuses["22222222"].state is SfoWebState.CHECKED_OUT
+
+
+@pytest.mark.asyncio
+async def test_one_child_whose_first_name_fits_several_aula_children_is_left_unbound(caplog):
+    client, _ = _client(sign_on=(_page(ANNA, "Ikke Kommet", picker=()),))
+
+    with caplog.at_level(logging.WARNING, logger="aula.widgets.client"):
+        statuses = await _read(client)
+
+    assert statuses["11111111"].aula_child_id is None
+    assert statuses["11111111"].state is SfoWebState.NOT_PRESENT
+    assert "11111111" in caplog.text
