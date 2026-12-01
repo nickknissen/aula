@@ -359,6 +359,7 @@ downloaded beside them because its identity cannot be established from its name.
 | `aula momo:forløb` | MoMo courses |
 | `aula momo:huskeliste` | MoMo reminders |
 | `aula library:status` | Library loans & reservations |
+| `aula sfoweb:status` | SFOweb status: arrived or gone home |
 
 ### Global flags
 
