@@ -276,6 +276,14 @@ aula --output json widgets
 aula --output json library:status
 ```
 
+#### `sfoweb:status` — SFO status (arrived / gone home)
+```bash
+aula --output json sfoweb:status
+```
+Returns: one object per child SFOweb shows: `state` (`not_present` / `present` /
+`checked_out`), `check_in_time`, `check_out_time`, `raw_text`, `sfoweb_child_id`,
+`name` and `aula_child_id` (`null` when no single Aula child has that name).
+
 #### `download-images` — Download images
 ```bash
 aula --output json download-images --since 2026-01-01

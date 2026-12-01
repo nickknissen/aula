@@ -76,25 +76,30 @@ class HttpxHttpClient:
         headers: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         json: Any | None = None,
+        data: Any | None = None,
     ) -> HttpResponse:
         try:
+            data_arg = {} if data is None else {"data": data}
             response = await self._client.request(
                 method,
                 url,
                 headers=headers,
                 params=params,
                 json=json,
+                **data_arg,
             )
         except httpx.TransportError as err:
             raise _connection_error(url, err) from err
         try:
-            data = response.json()
+            body = response.json()
         except ValueError, UnicodeDecodeError:
-            data = None
+            body = None
         return HttpResponse(
             status_code=response.status_code,
-            data=data,
+            data=body,
             headers=dict(response.headers),
+            text=response.text,
+            url=str(response.url),
         )
 
     async def download_bytes(self, url: str, *, max_bytes: int | None = None) -> bytes:

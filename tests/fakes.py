@@ -15,6 +15,7 @@ class Request:
     headers: dict[str, str] = field(default_factory=dict)
     params: dict[str, Any] | None = None
     json: Any = None
+    data: Any = None
 
     @property
     def wire_url(self) -> str:
@@ -108,8 +109,9 @@ class FakeHttpClient:
         headers: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         json: Any | None = None,
+        data: Any | None = None,
     ) -> HttpResponse:
-        request = Request(method, url, dict(headers or {}), params, json)
+        request = Request(method, url, dict(headers or {}), params, json, data=data)
         self.requests.append(request)
         answers = self._aula_routes.get(request.aula_method or "")
         if answers is None:

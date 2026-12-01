@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import click
 
+from ..auth.exceptions import SAMLError
 from ..const import (
     EASYIQ_WEEKPLAN_WIDGETS,
     MIN_UDDANNELSE_TASK_WIDGETS,
@@ -14,6 +15,7 @@ from ..const import (
     WIDGET_EASYIQ_HOMEWORK,
     WIDGET_HUSKELISTEN,
     WIDGET_MEEBOOK,
+    WIDGET_SFOWEB,
 )
 from ..http import HttpRequestError
 from ..models import (
@@ -36,7 +38,13 @@ from ..utils.table import (
     print_wrapped_row_table,
 )
 from ..utils.week import weekday_index
-from ..widgets import EasyIQChildNotInPortal, WidgetContext, easyiq_child_user_ids
+from ..widgets import (
+    EasyIQChildNotInPortal,
+    SfoWebNotSignedIn,
+    SfoWebWrongChildSession,
+    WidgetContext,
+    easyiq_child_user_ids,
+)
 from ._app import _get_client, async_cmd, cli
 from ._helpers import (
     EASYIQ_ERRORS,
@@ -901,3 +909,58 @@ async def library_status(ctx):
 
         if rendered == 0:
             print_empty("loans or reservations")
+
+
+@cli.command("sfoweb:status")
+@click.pass_context
+@async_cmd
+async def sfoweb_status(ctx):
+    """Show each child's SFO status from IST SFOweb (arrived, gone home)."""
+    async with await _get_client(ctx) as client:
+        if not await _require_widget(client, WIDGET_SFOWEB, "SFOweb"):
+            return
+
+        try:
+            prof: Profile = await client.get_profile()
+        except (HttpRequestError, ValueError) as e:
+            print_error(f"fetching profile: {e}")
+            return
+
+        if not prof.children:
+            print_empty("children")
+            return
+
+        widget_ctx = await _get_widget_context(client, prof)
+        if widget_ctx is None:
+            return
+
+        try:
+            statuses = await client.widgets.get_sfoweb_children_status(widget_ctx, prof.children)
+        except (HttpRequestError, SAMLError, SfoWebNotSignedIn, SfoWebWrongChildSession) as e:
+            print_error(f"fetching SFOweb status: {e}")
+            return
+
+        if output_json(ctx, list(statuses.values())):
+            return
+
+        if not statuses:
+            print_empty("SFOweb status")
+            return
+
+        names = {child.id: child.name for child in prof.children}
+        print_heading("SFOweb status")
+        for sfoweb_id, status in statuses.items():
+            aula_name = names.get(status.aula_child_id) if status.aula_child_id else None
+            check_in, check_out = status.check_in_time, status.check_out_time
+            for line in format_record_lines(
+                title=aula_name or status.name or sfoweb_id,
+                properties=[
+                    ("Status", status.raw_text),
+                    ("State", status.state.value if status.state else None),
+                    ("Checked in", check_in.strftime("%H:%M") if check_in else None),
+                    ("Checked out", check_out.strftime("%H:%M") if check_out else None),
+                    ("Aula child", None if status.aula_child_id else "not matched"),
+                ],
+            ):
+                echo(line)
+            echo()

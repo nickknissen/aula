@@ -2,7 +2,7 @@ import logging
 import time
 from typing import Any
 
-from ..http import HttpClient, ProviderAuthenticationError
+from ..http import HttpClient, HttpResponse, ProviderAuthenticationError
 from ..utils.diagnostics import compact_payload_for_log, credential_logger
 
 _LOGGER = credential_logger(__name__)
@@ -47,6 +47,39 @@ class ProviderTransport:
         if _LOGGER.isEnabledFor(logging.DEBUG):
             _LOGGER.debug("Response widget=%s: %s", widget_id, compact_payload_for_log(resp.json()))
 
+        self._raise_for_refusal(widget_id, resp)
+        return resp.json()
+
+    async def post_form(
+        self,
+        widget_id: str,
+        url: str,
+        data: dict[str, str],
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> HttpResponse:
+        """Post an HTML form and return the whole response.
+
+        For browser-style flows such as SAML single sign-on, where the provider
+        answers with HTML rather than JSON. Like :meth:`send` it never retries,
+        because a SAML message may only be accepted once. The form fields are
+        never logged: they carry the widget token and SAML messages.
+        """
+        start = time.monotonic()
+        resp = await self._http.request("post", url, headers=headers, data=data)
+        _LOGGER.debug(
+            "POST %s widget=%s form -> %d (%.2fs)",
+            url.split("?")[0],
+            widget_id,
+            resp.status_code,
+            time.monotonic() - start,
+        )
+        self._raise_for_refusal(widget_id, resp)
+        return resp
+
+    @staticmethod
+    def _raise_for_refusal(widget_id: str, resp: HttpResponse) -> None:
+        """Raise ProviderAuthenticationError on 401 and 403, the usual errors otherwise."""
         if resp.status_code in (401, 403):
             raise ProviderAuthenticationError(
                 f"Provider refused widget {widget_id} (HTTP {resp.status_code})",
@@ -54,4 +87,3 @@ class ProviderTransport:
                 widget_id=widget_id,
             )
         resp.raise_for_status()
-        return resp.json()
