@@ -1,6 +1,6 @@
 [project]
 name = "aula"
-version = "1.25.0"
+version = "1.25.1"
 description = "Unofficial async Python client and CLI for aula.dk, the Danish school platform. Logs in with MitID."
 readme = "README.md"
 authors = [
