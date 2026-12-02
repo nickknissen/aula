@@ -1,19 +1,27 @@
 [project]
 name = "aula"
 version = "1.25.0"
-description = "Python API wrapper for Aula."
+description = "Unofficial async Python client and CLI for aula.dk, the Danish school platform. Logs in with MitID."
 readme = "README.md"
 authors = [
     { name = "Nick Nissen", email = "nickknissen@gmail.com" }
 ]
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["aula", "danish", "school", "api", "mitid", "async"]
+keywords = [
+    "aula", "aula.dk", "danish", "denmark", "school", "parents",
+    "api", "client", "cli", "mitid", "async",
+]
 classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.14",
     "Framework :: AsyncIO",
     "Topic :: Education",
+    "Typing :: Typed",
 ]
 requires-python = ">=3.14"
 dependencies = [
@@ -35,7 +43,9 @@ aula = "aula.cli:cli"
 [project.urls]
 Homepage = "https://github.com/nickknissen/aula"
 Repository = "https://github.com/nickknissen/aula"
+Documentation = "https://github.com/nickknissen/aula#readme"
 Issues = "https://github.com/nickknissen/aula/issues"
+Changelog = "https://github.com/nickknissen/aula/releases"
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]
