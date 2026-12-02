@@ -2,13 +2,33 @@
 
 [![PyPI](https://img.shields.io/pypi/v/aula)](https://pypi.org/project/aula/)
 [![Python](https://img.shields.io/pypi/pyversions/aula)](https://pypi.org/project/aula/)
-[![License](https://img.shields.io/pypi/l/aula)](LICENSE)
+[![License](https://img.shields.io/pypi/l/aula)](https://github.com/nickknissen/aula/blob/main/LICENSE)
 
-Unofficial async Python client for the Danish school platform **aula.dk**. The project delivers:
+Read your children's school data from [aula.dk](https://www.aula.dk), the platform Danish
+schools and daycares use to talk to parents, from Python or your terminal. You log in as
+yourself with MitID, the same way you do in the Aula app.
 
-1. **Async Python API client** — programmatic access to profiles, messages, calendar, posts, and more
-2. **CLI** — read messages, calendar, posts, presence, and widget data from the terminal
-3. **AI agent skill** — teach [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [OpenCode](https://opencode.ai) to query school data
+This is an unofficial project. It is not made by or connected to Aula or KOMBIT.
+
+**What you get:**
+
+1. **Async Python client** for messages, calendar, posts, presence, galleries, documents
+   and more. Use it to build your own tools, like the
+   [Home Assistant integration](https://github.com/nickknissen/hass-aula).
+2. **`aula` command-line tool** that prints the same data as text or JSON:
+   `aula messages`, `aula calendar`, `aula daily-summary` and so on.
+3. **Weekly plans and homework** from the school tools shown inside Aula
+   (Min Uddannelse, EasyIQ, Meebook, Docendo, MoMo).
+4. **AI agent skill** so [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
+   or [OpenCode](https://opencode.ai) can answer questions about your school data.
+
+**What you need:** Python 3.14 or newer, a MitID login, and the MitID app or a MitID
+kodeviser. Logins from outside Denmark can be blocked, see
+[If Login Is Blocked](#if-login-is-blocked).
+
+```bash
+uvx aula --username <your_mitid_username> daily-summary
+```
 
 ## Table of Contents
 
@@ -196,7 +216,7 @@ debug logs can still contain school data and should be reviewed before sharing.
 
 ### How It Works
 
-For a detailed breakdown of the authentication flow (OAuth + SAML + MitID), session cookies, and how this library differs from the browser login, see [docs/aula-authentication.md](docs/aula-authentication.md).
+For a detailed breakdown of the authentication flow (OAuth + SAML + MitID), session cookies, and how this library differs from the browser login, see [docs/aula-authentication.md](https://github.com/nickknissen/aula/blob/main/docs/aula-authentication.md).
 
 ## CLI
 
