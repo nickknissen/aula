@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 from collections.abc import Callable
 from typing import Any, Self
 
@@ -22,9 +23,12 @@ _LOGGER = credential_logger(__name__)
 
 _HEADERS = {"User-Agent": USER_AGENT}
 
+# Pause before re-polling only when an answer brings no new updateCount.
+# Otherwise MitID holds the poll open until something changes.
 _POLL_SECONDS = 0.5
 _POLL_DEADLINE_SECONDS = 300.0
-_QR_POLL_SECONDS = 1.0
+# A held poll outlasts httpx's 5 second default read timeout.
+_LONG_POLL_TIMEOUT = httpx.Timeout(10.0, read=60.0)
 
 # Authenticator mapping tables
 _COMBINATION_ID_TO_NAME: dict[str, str] = {
@@ -95,6 +99,8 @@ class BrowserClient:
         on_otp_code: Callable[[str], None] | None = None,
     ):
         self._client = http_client
+        # The MitID web client tags all calls of one login with an id it makes up.
+        self._headers = {**_HEADERS, "x-correlation-id": str(uuid.uuid4())}
         self._client_hash = client_hash
         self._authentication_session_id = authentication_session_id
         self._on_qr_codes = on_qr_codes
@@ -125,13 +131,13 @@ class BrowserClient:
         self.status_message: str | None = None
 
     async def _get(self, url: str, **kwargs: Any) -> httpx.Response:
-        return await self._client.get(url, headers=_HEADERS, **kwargs)
+        return await self._client.get(url, headers=self._headers, **kwargs)
 
     async def _post(self, url: str, **kwargs: Any) -> httpx.Response:
-        return await self._client.post(url, headers=_HEADERS, **kwargs)
+        return await self._client.post(url, headers=self._headers, **kwargs)
 
     async def _put(self, url: str, **kwargs: Any) -> httpx.Response:
-        return await self._client.put(url, headers=_HEADERS, **kwargs)
+        return await self._client.put(url, headers=self._headers, **kwargs)
 
     def _base_url(self, version: int = 1) -> str:
         return f"https://www.mitid.dk/mitid-core-client-backend/v{version}/authentication-sessions/{self._authentication_session_id}"
@@ -164,10 +170,16 @@ class BrowserClient:
         self._reference_text_header = data["referenceTextHeader"]
         self._reference_text_body = data["referenceTextBody"]
 
-        self.status_message = f"Beginning login session for {self._service_provider_name}"
-        _LOGGER.info("MitID session initialized for service: %s", self._service_provider_name)
-        _LOGGER.debug(
-            "Reference text: %s — %s", self._reference_text_header, self._reference_text_body
+        # The MitID app shows the same text, so the user can tell the request is ours.
+        self.status_message = (
+            f"Beginning login session for {self._service_provider_name}: "
+            f"{self._reference_text_header} {self._reference_text_body}"
+        )
+        _LOGGER.info(
+            "MitID session initialized for service: %s. The app will show: %s %s",
+            self._service_provider_name,
+            self._reference_text_header,
+            self._reference_text_body,
         )
 
     def get_current_qr_codes(self) -> tuple | None:
@@ -291,8 +303,13 @@ class BrowserClient:
             Tuple of (response, response_signature) from the app payload.
         """
         deadline = time.monotonic() + _POLL_DEADLINE_SECONDS
+        update_count = 0
         while time.monotonic() < deadline:
-            r = await self._post(poll_url, json={"ticket": ticket})
+            r = await self._post(
+                poll_url,
+                json={"ticket": ticket, "updateCount": update_count},
+                timeout=_LONG_POLL_TIMEOUT,
+            )
 
             if not r.is_success:
                 raise MitIDError(f"Login request was not accepted: HTTP {r.status_code}")
@@ -309,36 +326,31 @@ class BrowserClient:
             status = data["status"]
 
             if status == "timeout":
-                await asyncio.sleep(_POLL_SECONDS)
-                continue
-
-            if status == "channel_validation_otp":
+                pass
+            elif status == "channel_validation_otp":
                 otp_code = data["channelBindingValue"]
                 self.status_message = f"Please use the following OTP code in the app: {otp_code}"
-                # The poll repeats every half second; only announce a code once.
+                # A poll can repeat the same code; only announce it once.
                 if otp_code != self.otp_code:
                     self.otp_code = otp_code
                     _LOGGER.debug("OTP channel validation requested")
                     if self._on_otp_code:
                         self._on_otp_code(otp_code)
-                await asyncio.sleep(_POLL_SECONDS)
-                continue
-
-            if status == "channel_validation_tqr":
+            elif status == "channel_validation_tqr":
                 self._handle_qr_code_poll(data)
-                await asyncio.sleep(_QR_POLL_SECONDS)
-                continue
-
-            if status == "channel_verified":
+            elif status == "channel_verified":
                 self._end_qr_phase()
                 self.status_message = (
                     "The OTP/QR code has been verified, now waiting user to approve login"
                 )
                 _LOGGER.debug("Channel verified, awaiting user approval")
-                await asyncio.sleep(_POLL_SECONDS)
-                continue
+            else:
+                raise MitIDError(f"Unexpected poll status: {status}")
 
-            raise MitIDError(f"Unexpected poll status: {status}")
+            previous_count = update_count
+            update_count = data.get("updateCount", update_count)
+            if update_count == previous_count:
+                await asyncio.sleep(_POLL_SECONDS)
 
         raise MitIDTimeoutError(
             f"MitID app confirmation not received within {_POLL_DEADLINE_SECONDS:.0f} seconds"
@@ -358,7 +370,7 @@ class BrowserClient:
         """Generate and display QR codes from a TQR poll response."""
         channel_binding = data["channelBindingValue"]
         update_count = data["updateCount"]
-        # The poll repeats every second; MitID rotates the codes far less often.
+        # A poll can repeat the codes; MitID rotates them far less often.
         if (channel_binding, update_count) == self._qr_state:
             return
         self._qr_state = (channel_binding, update_count)
