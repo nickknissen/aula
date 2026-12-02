@@ -269,8 +269,7 @@ instead of 200. The JavaScript ran in between and set the cookie. The `data=`
 token then carries the pass across the three hosts.
 
 There is no meta refresh and no auto submitting form on the challenge page, so a
-plain HTTP client has nothing to follow. `_step2_follow_redirect_to_mitid`
-detects the host and raises `SecurityCheckError` rather than reporting an
+plain HTTP client has nothing to follow. The login client detects the host and raises `SecurityCheckError` rather than reporting an
 unrecognised page. Completing the check would need a JavaScript engine, which
 this library does not carry.
 

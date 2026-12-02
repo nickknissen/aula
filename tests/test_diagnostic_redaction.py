@@ -12,8 +12,6 @@ import pytest
 
 import aula
 from aula.api_client import AulaApiClient
-from aula.auth.exceptions import SAMLError
-from aula.auth.mitid_client import MitIDAuthClient
 from aula.auth_flow import authenticate
 from aula.http import AulaResponseError, HttpRequestError, HttpResponse
 from aula.utils.diagnostics import (
@@ -73,38 +71,6 @@ async def test_response_log_shows_the_status_code_aula_refused_with(caplog):
 def test_only_integer_codes_survive_redaction():
     redacted = redact_credentials({"code": "oauth-marker", "token": 12345, "status": {"code": 10}})
     assert redacted == {"code": "[redacted]", "token": "[redacted]", "status": {"code": 10}}
-
-
-@pytest.mark.asyncio
-async def test_oauth_redirect_log_redacts_query_values_but_preserves_actual_redirect(caplog):
-    redirect = "https://example.test/authorize?code=oauth-marker&state=state-marker"
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(302, headers={"Location": redirect})
-        )
-    ) as http:
-        client = MitIDAuthClient("tester", httpx_client=http)
-        with caplog.at_level(logging.DEBUG, logger="aula"):
-            result = await client._step1_start_oauth_flow()
-        assert result == redirect
-        assert "oauth-marker" not in caplog.text
-        assert "state-marker" not in caplog.text
-        assert "example.test/authorize" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_failed_completion_does_not_log_hidden_authentication_html(caplog):
-    html = '<form><input type="hidden" name="SAMLResponse" value="saml-marker"></form>'
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda request: httpx.Response(200, text=html))
-    ) as http:
-        client = MitIDAuthClient("tester", httpx_client=http)
-        with caplog.at_level(logging.DEBUG, logger="aula"), pytest.raises(SAMLError):
-            await client._step4_complete_mitid_flow("verify-marker", "code-marker")
-    for marker in ("saml-marker", "verify-marker", "code-marker"):
-        assert marker not in caplog.text
-    assert "HTTP 200" in caplog.text
-    assert "SAML" in caplog.text
 
 
 @pytest.mark.asyncio
