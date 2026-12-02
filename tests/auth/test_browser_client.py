@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import uuid
 from unittest.mock import AsyncMock
 
 import httpx
@@ -425,6 +426,59 @@ class TestSharedClient:
         assert http_client.headers["User-Agent"] == "shared/1.0"
 
 
+class TestCorrelationId:
+    """The MitID web client tags every call of one login with the same id."""
+
+    @pytest.mark.asyncio
+    async def test_every_call_of_a_login_carries_one_uuid(self):
+        server = FakeMitID()
+        seen: list[str | None] = []
+
+        def endpoint(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers.get("x-correlation-id"))
+            return server(request)
+
+        http_client = httpx.AsyncClient(transport=httpx.MockTransport(endpoint))
+        client = BrowserClient("client-hash", SESSION_ID, http_client)
+
+        await client.initialize()
+        await client.identify_as_user_and_get_available_authenticators("tester")
+        await client.authenticate_with_token_and_password("123456", "hunter2")
+        await client.finalize_authentication_and_get_authorization_code()
+
+        assert len(set(seen)) == 1
+        assert uuid.UUID(seen[0]).version == 4
+
+    @pytest.mark.asyncio
+    async def test_each_login_gets_its_own_id(self):
+        seen: list[str] = []
+
+        def endpoint(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers["x-correlation-id"])
+            return httpx.Response(200, json=_confirmed())
+
+        http_client = httpx.AsyncClient(transport=httpx.MockTransport(endpoint))
+        for _ in range(2):
+            client = BrowserClient("client-hash", SESSION_ID, http_client)
+            await client._poll_for_app_confirmation(POLL_URL, "ticket")
+
+        assert seen[0] != seen[1]
+
+
+class TestReferenceText:
+    @pytest.mark.asyncio
+    async def test_reference_text_is_logged_so_the_user_can_match_the_app(self, caplog):
+        http_client = httpx.AsyncClient(transport=httpx.MockTransport(FakeMitID()))
+        client = BrowserClient("client-hash", SESSION_ID, http_client)
+
+        with caplog.at_level(logging.INFO, logger=browser_client_module.__name__):
+            await client.initialize()
+
+        assert "Log ind" in caplog.text
+        assert "Aula" in client.status_message
+        assert "Log ind" in client.status_message
+
+
 POLL_URL = "https://www.mitid.dk/mitid-code-app-auth/v1/authenticator-sessions/web/poll"
 
 
@@ -471,7 +525,86 @@ def _polling_client(responses: list[dict], **callbacks) -> BrowserClient:
 @pytest.fixture
 def _no_poll_waiting(monkeypatch):
     monkeypatch.setattr(browser_client_module, "_POLL_SECONDS", 0)
-    monkeypatch.setattr(browser_client_module, "_QR_POLL_SECONDS", 0)
+
+
+class RecordingPoll(FakePoll):
+    """FakePoll that also keeps the body of every poll request."""
+
+    def __init__(self, responses: list[dict]):
+        super().__init__(responses)
+        self.bodies: list[dict] = []
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.bodies.append(_json_body(request))
+        return await super().__call__(request)
+
+
+class TestLongPoll:
+    """MitID holds each poll open until the state moves past the updateCount sent."""
+
+    @pytest.mark.asyncio
+    async def test_sends_zero_first_then_the_count_of_the_last_answer(self, _no_poll_waiting):
+        poll = RecordingPoll(
+            [
+                _tqr(update_count=1),
+                {"status": "channel_verified", "updateCount": 2},
+                {**_confirmed(), "updateCount": 3},
+            ]
+        )
+        http_client = httpx.AsyncClient(transport=httpx.MockTransport(poll))
+        client = BrowserClient("client-hash", SESSION_ID, http_client)
+
+        await client._poll_for_app_confirmation(POLL_URL, "ticket")
+
+        assert poll.bodies == [
+            {"ticket": "ticket", "updateCount": 0},
+            {"ticket": "ticket", "updateCount": 1},
+            {"ticket": "ticket", "updateCount": 2},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_polls_again_at_once_when_the_state_moved(self, monkeypatch):
+        sleep = AsyncMock()
+        monkeypatch.setattr(browser_client_module.asyncio, "sleep", sleep)
+        client = _polling_client(
+            [
+                _tqr(update_count=1),
+                {"status": "channel_verified", "updateCount": 2},
+                {**_confirmed(), "updateCount": 3},
+            ]
+        )
+
+        await client._poll_for_app_confirmation(POLL_URL, "ticket")
+
+        sleep.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_backs_off_when_an_answer_brings_nothing_new(self, monkeypatch):
+        """A held poll that expires answers timeout; re-polling at once would spin."""
+        sleep = AsyncMock()
+        monkeypatch.setattr(browser_client_module.asyncio, "sleep", sleep)
+        client = _polling_client(
+            [{"status": "timeout"}, {"status": "timeout", "updateCount": 0}, _confirmed()]
+        )
+
+        await client._poll_for_app_confirmation(POLL_URL, "ticket")
+
+        assert sleep.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_held_poll_outlasts_the_shared_clients_read_timeout(self, _no_poll_waiting):
+        read_timeouts: list[float | None] = []
+
+        def endpoint(request: httpx.Request) -> httpx.Response:
+            read_timeouts.append(request.extensions["timeout"]["read"])
+            return httpx.Response(200, json=_confirmed())
+
+        http_client = httpx.AsyncClient(transport=httpx.MockTransport(endpoint), timeout=5.0)
+        client = BrowserClient("client-hash", SESSION_ID, http_client)
+
+        await client._poll_for_app_confirmation(POLL_URL, "ticket")
+
+        assert read_timeouts[0] > 30
 
 
 class TestAppQrCodes:
