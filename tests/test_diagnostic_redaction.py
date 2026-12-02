@@ -5,13 +5,16 @@ import importlib
 import logging
 import pkgutil
 from datetime import datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
 import aula
 from aula.api_client import AulaApiClient
+from aula.auth import nemlogin
+from aula.auth.exceptions import SAMLError
+from aula.auth.mitid_client import MitIDAuthClient
 from aula.auth_flow import authenticate
 from aula.http import AulaResponseError, HttpRequestError, HttpResponse
 from aula.utils.diagnostics import (
@@ -19,6 +22,14 @@ from aula.utils.diagnostics import (
     describe_payload,
     diagnostic_url,
     redact_credentials,
+)
+from tests.auth.login_fakes import (
+    MITID_CODE,
+    SAML_RESPONSE,
+    VERIFICATION_FIELD,
+    BrowserScript,
+    FakeLogin,
+    fake_browser_client,
 )
 
 
@@ -125,6 +136,45 @@ async def test_model_parsing_warnings_redact_credentials_at_reader_entry_point(c
     assert "model-marker" not in caplog.text
     assert "Unexpected location" in caplog.text
     assert payload == original
+
+
+@pytest.mark.asyncio
+async def test_oauth_start_logs_the_redirect_destination_but_no_secret_values(caplog):
+    broker = "https://broker.unilogin.dk/auth/realms/broker/protocol/saml-stil"
+
+    def endpoint(request):
+        if request.url.host == "login.aula.dk":
+            return httpx.Response(
+                302, headers={"Location": f"{broker}?SAMLRequest=query-marker&SigAlg=x"}
+            )
+        return httpx.Response(500)
+
+    with (
+        patch("aula.auth.mitid_client.secrets.token_urlsafe", return_value="state-marker"),
+        caplog.at_level(logging.DEBUG, logger="aula"),
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(endpoint)) as http:
+            with pytest.raises(SAMLError):
+                await MitIDAuthClient("tester", httpx_client=http).authenticate()
+    assert "state-marker" not in caplog.text
+    assert "query-marker" not in caplog.text
+    assert broker in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_failed_mitid_completion_logs_status_but_no_secret_values(caplog):
+    server = FakeLogin(mitid_error="Login mislykkedes.")
+    with (
+        patch.object(nemlogin, "BrowserClient", fake_browser_client(BrowserScript())),
+        caplog.at_level(logging.DEBUG, logger="aula"),
+    ):
+        async with httpx.AsyncClient(transport=server.transport()) as http:
+            with pytest.raises(RuntimeError):
+                await authenticate("tester", httpx_client=http)
+    for marker in (VERIFICATION_FIELD, MITID_CODE, SAML_RESPONSE):
+        assert marker not in caplog.text
+    assert "HTTP 200" in caplog.text
+    assert "SAML" in caplog.text
 
 
 def test_httpx_url_is_redacted_like_its_string_form():
