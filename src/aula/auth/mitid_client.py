@@ -79,13 +79,6 @@ def _soup(response: httpx.Response) -> BeautifulSoup:
     return BeautifulSoup(response.text, "html.parser")
 
 
-def _post_form(soup: BeautifulSoup) -> Tag | None:
-    for form in soup.find_all("form"):
-        if isinstance(form, Tag) and str(form.get("method", "")).lower() == "post":
-            return form
-    return None
-
-
 def _form_inputs(form: Tag) -> tuple[str, dict[str, str]]:
     """The form's action and its input fields, leaving out buttons as a browser does."""
     action, fields = parse_form(form)
@@ -326,15 +319,7 @@ class MitIDAuthClient:
 
     async def _choose_mitid(self, idp_page: httpx.Response) -> httpx.URL:
         purpose = "Choosing MitID at the broker"
-        form = next(
-            (
-                form
-                for form in _soup(idp_page).find_all("form")
-                if isinstance(form, Tag)
-                and form.find(True, attrs={"name": "selectedIdp", "value": "nemlogin3"})
-            ),
-            None,
-        )
+        form = _soup(idp_page).select_one("form:has([name=selectedIdp][value=nemlogin3])")
         if form is None:
             raise SAMLError(f"{purpose}: no MitID choice on the page (HTTP {idp_page.status_code})")
         action, _ = parse_form(form)
@@ -371,7 +356,7 @@ class MitIDAuthClient:
         _LOGGER.info("Step 9: opening %s", diagnostic_url(redirect_target(redirect)))
         page = await self._follow(redirect, purpose)
         soup = _soup(page)
-        form = _post_form(soup)
+        form = soup.select_one("form[method=post i]")
         if form is None:
             raise self._broker_page_error(page, soup)
 
@@ -412,10 +397,7 @@ class MitIDAuthClient:
 
     async def _hand_saml_to_aula(self, page: httpx.Response) -> httpx.URL:
         purpose = "Handing the SAML response to Aula"
-        soup = _soup(page)
-        form = soup.find("form", id="saml-post-binding")
-        if not (isinstance(form, Tag) and form.find("input", attrs={"name": "SAMLResponse"})):
-            form = find_form_with_input(soup, "SAMLResponse")
+        form = find_form_with_input(_soup(page), "SAMLResponse")
         if form is None:
             raise SAMLError(f"{purpose}: no SAMLResponse form (HTTP {page.status_code})")
         action, fields = _form_inputs(form)

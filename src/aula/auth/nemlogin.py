@@ -47,10 +47,7 @@ def redirect_target(response: httpx.Response) -> httpx.URL:
 
 
 def find_form_with_input(soup: BeautifulSoup, name: str) -> Tag | None:
-    for form in soup.find_all("form"):
-        if isinstance(form, Tag) and form.find("input", attrs={"name": name}):
-            return form
-    return None
+    return soup.select_one(f'form:has(input[name="{name}"])')
 
 
 def element_text(soup: BeautifulSoup, selector: str) -> str:
