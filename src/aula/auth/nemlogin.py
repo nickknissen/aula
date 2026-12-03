@@ -50,9 +50,9 @@ def find_form_with_input(soup: BeautifulSoup, name: str) -> Tag | None:
     return soup.select_one(f'form:has(input[name="{name}"])')
 
 
-def element_text(soup: BeautifulSoup, selector: str) -> str:
-    element = soup.select_one(selector)
-    return element.get_text(" ", strip=True) if isinstance(element, Tag) else ""
+def element_text(tag: Tag, selector: str) -> str:
+    element = tag.select_one(selector)
+    return element.get_text(" ", strip=True) if element is not None else ""
 
 
 class PageSession:
@@ -138,10 +138,14 @@ class PageSession:
 
     def cookie(self, name: str, host: str) -> str | None:
         """Read a cookie set for exactly ``host``, with or without a leading dot."""
-        for cookie in self.client.cookies.jar:
-            if cookie.name == name and cookie.domain.lstrip(".") == host:
-                return cookie.value
-        return None
+        return next(
+            (
+                cookie.value
+                for cookie in self.client.cookies.jar
+                if cookie.name == name and cookie.domain.lstrip(".") == host
+            ),
+            None,
+        )
 
 
 def _expect_page(response: httpx.Response, purpose: str) -> BeautifulSoup:
@@ -170,19 +174,17 @@ def _read_aux(payload: object) -> tuple[str, str]:
 
 
 def _identity_label(link: Tag) -> str:
-    name = link.find("div", class_="list-link-text")
-    detail = link.find("div", class_="link-list-detail")
-    name_text = name.get_text(" ", strip=True) if isinstance(name, Tag) else ""
-    detail_text = detail.get_text(" ", strip=True) if isinstance(detail, Tag) else ""
-    return f"{name_text} ({detail_text})" if detail_text else name_text
+    name = element_text(link, "div.list-link-text")
+    detail = element_text(link, "div.link-list-detail")
+    return f"{name} ({detail})" if detail else name
 
 
 def _hidden_inputs(soup: BeautifulSoup) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    for field in soup.find_all("input", attrs={"type": "hidden"}):
-        if isinstance(field, Tag) and field.get("name"):
-            fields[str(field["name"])] = str(field.get("value", ""))
-    return fields
+    return {
+        str(field["name"]): str(field.get("value", ""))
+        for field in soup.select('input[type="hidden" s][name]')
+        if field["name"]
+    }
 
 
 class MitIDLogin:

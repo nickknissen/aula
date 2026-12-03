@@ -207,12 +207,12 @@ class MitIDAuthClient:
     @property
     def cookies(self) -> dict[str, str]:
         """Cookies for aula.dk and its subdomains, the ones Aula's API session needs."""
-        cookies: dict[str, str] = {}
-        for cookie in self._client.cookies.jar:
-            domain = cookie.domain.lstrip(".")
-            if (domain == "aula.dk" or domain.endswith(".aula.dk")) and cookie.value is not None:
-                cookies[cookie.name] = cookie.value
-        return cookies
+        return {
+            cookie.name: cookie.value
+            for cookie in self._client.cookies.jar
+            if cookie.value is not None
+            and (cookie.domain.lstrip(".") == "aula.dk" or cookie.domain.endswith(".aula.dk"))
+        }
 
     @property
     def mitid_client(self) -> BrowserClient | None:
