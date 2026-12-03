@@ -2,7 +2,7 @@
 
 import binascii
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import Tag
 
 from .exceptions import SAMLError
 
@@ -20,18 +20,6 @@ def hex_to_int(x: str) -> int:
 def bytes_to_hex(x: bytes) -> str:
     """Convert bytes to a hex string."""
     return binascii.hexlify(x).decode("utf-8")
-
-
-def extract_form_data(soup: BeautifulSoup) -> tuple[str, dict[str, str]]:
-    """Extract the action URL and hidden input values from the first form on a page.
-
-    Raises:
-        SAMLError: If no form or action attribute is found.
-    """
-    form = soup.find("form")
-    if not isinstance(form, Tag):
-        raise SAMLError("No form found in page")
-    return parse_form(form)
 
 
 def parse_form(form: Tag) -> tuple[str, dict[str, str]]:
