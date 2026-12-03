@@ -282,7 +282,7 @@ class MitIDAuthClient:
         self, response: httpx.Response, purpose: str, **kwargs: Any
     ) -> httpx.Response:
         return await self._session.follow(
-            response, error=SAMLError, purpose=purpose, check=_refuse_security_check, **kwargs
+            response, purpose=purpose, check=_refuse_security_check, **kwargs
         )
 
     async def _start_oauth(self, state: str, challenge: str) -> httpx.URL:

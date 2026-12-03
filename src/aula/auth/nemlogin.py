@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup, Tag
 
 from ..utils.diagnostics import credential_logger, diagnostic_url
 from .browser_client import BrowserClient
-from .exceptions import MitIDAuthError, MitIDError, SAMLError
+from .exceptions import MitIDError, SAMLError
 
 _LOGGER = credential_logger(__name__)
 
@@ -104,7 +104,6 @@ class PageSession:
         self,
         response: httpx.Response,
         *,
-        error: type[MitIDAuthError],
         purpose: str,
         stop_before: Callable[[httpx.URL], bool] | None = None,
         check: Callable[[httpx.URL], None] | None = None,
@@ -122,7 +121,7 @@ class PageSession:
                 check(target)
             hops += 1
             if hops > MAX_REDIRECTS:
-                raise error(f"{purpose}: more than {MAX_REDIRECTS} redirects in a row")
+                raise SAMLError(f"{purpose}: more than {MAX_REDIRECTS} redirects in a row")
             _LOGGER.debug("%s: redirected to %s", purpose, diagnostic_url(target))
             if response.status_code in (307, 308):
                 sent = response.request
@@ -345,7 +344,7 @@ class MitIDLogin:
                 "SessionStorageActiveChallenge": challenge,
             },
         )
-        response = await self._session.follow(response, error=SAMLError, purpose="Finishing MitID")
+        response = await self._session.follow(response, purpose="Finishing MitID")
         if response.status_code == 200 and response.url.path == "/loginoption":
             response = await self._choose_identity(response)
         return self._saml_response_page(response)
@@ -375,9 +374,7 @@ class MitIDLogin:
             "SessionStorageActiveChallenge": challenge,
         }
         chosen = await self._session.post_form(response.url, fields)
-        return await self._session.follow(
-            chosen, error=SAMLError, purpose="Choosing a MitID identity"
-        )
+        return await self._session.follow(chosen, purpose="Choosing a MitID identity")
 
     def _saml_response_page(self, response: httpx.Response) -> SamlResponsePage:
         soup = BeautifulSoup(response.text, "html.parser")
