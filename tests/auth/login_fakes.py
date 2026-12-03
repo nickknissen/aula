@@ -9,7 +9,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qsl, urlencode
 
 import httpx
 
@@ -47,7 +47,7 @@ def redirect(location: str, status: int = 302, cookies: list[str] | None = None)
 
 
 def form_body(request: httpx.Request) -> dict[str, str]:
-    return {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
+    return dict(parse_qsl(request.content.decode(), keep_blank_values=True))
 
 
 def encode_aux() -> str:
@@ -110,8 +110,11 @@ class FakeLogin:
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         url = str(request.url.copy_with(query=None))
-        route = getattr(self, "_" + request.method.lower(), None)
-        response = route(url, request) if route else None
+        response = None
+        if request.method == "GET":
+            response = self._get(url, request)
+        elif request.method == "POST":
+            response = self._post(url, request)
         return response or httpx.Response(404, text="not found")
 
     def _get(self, url: str, request: httpx.Request) -> httpx.Response | None:

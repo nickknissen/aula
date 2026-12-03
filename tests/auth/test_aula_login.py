@@ -4,6 +4,7 @@ import ast
 import asyncio
 import base64
 import hashlib
+import importlib.util
 from pathlib import Path
 from unittest.mock import patch
 
@@ -91,10 +92,16 @@ async def test_full_login_with_one_identity_one_role_and_the_app(script):
     assert initialize.headers["Referer"] == f"{MITID}/login/mitid"
 
     finish = server.sent("POST", f"{MITID}/login/mitid")[-1]
-    body = form_body(finish)
-    assert body["MitIDAuthCode"] == MITID_CODE
-    assert body["MitIDUseConfirmed"] == "True"
-    assert body["__RequestVerificationToken"] == VERIFICATION_FIELD
+    assert form_body(finish) == {
+        "__RequestVerificationToken": VERIFICATION_FIELD,
+        "NewCulture": "",
+        "MitIDUseConfirmed": "True",
+        "MitIDAuthCode": MITID_CODE,
+        "MitIDAuthenticationCancelled": "",
+        "MitIDCoreClientError": "",
+        "SessionStorageActiveSessionUuid": SESSION_UUID,
+        "SessionStorageActiveChallenge": CHALLENGE,
+    }
 
     (broker_endpoint,) = server.sent("POST", f"{REALM}/broker/nemlogin3/endpoint")
     assert set(form_body(broker_endpoint)) == {"RelayState", "SAMLResponse"}
@@ -431,8 +438,8 @@ def test_nemlogin_imports_nothing_aula_specific():
     imported: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            package = ["aula", "aula.auth"][2 - node.level] if node.level else ""
-            imported.add(".".join(part for part in (package, node.module) if part))
+            name = "." * node.level + (node.module or "")
+            imported.add(importlib.util.resolve_name(name, "aula.auth"))
         elif isinstance(node, ast.Import):
             imported.update(alias.name for alias in node.names)
     aula_imports = {name for name in imported if name.split(".")[0] == "aula"}
