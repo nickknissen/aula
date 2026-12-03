@@ -56,7 +56,6 @@ _AUTH_METHODS: dict[str, AuthMethod] = {"app": "app", "token": "token"}
 _BUTTON_TYPES = {"submit", "button", "image", "reset"}
 _PARENT_ROLE = "KONTAKT"
 _TOKEN_URL = f"{AUTH_BASE_URL}{OAUTH_TOKEN_PATH}"
-_JSON_ACCEPT = {"Accept": "application/json"}
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -419,18 +418,21 @@ class MitIDAuthClient:
             raise OAuthError("No authorization code in the redirect to the app")
         return code
 
+    async def _post_token(self, fields: dict[str, str]) -> httpx.Response:
+        return await self._session.post_form(
+            _TOKEN_URL, fields, headers={"Accept": "application/json"}
+        )
+
     async def _exchange_code(self, code: str, verifier: str) -> dict[str, Any]:
         _LOGGER.info("Step 12: exchanging the code for tokens at %s", diagnostic_url(_TOKEN_URL))
-        response = await self._session.post_form(
-            _TOKEN_URL,
+        response = await self._post_token(
             {
                 "grant_type": "authorization_code",
                 "code": code,
                 "redirect_uri": APP_REDIRECT_URI,
                 "client_id": OAUTH_CLIENT_ID,
                 "code_verifier": verifier,
-            },
-            headers=_JSON_ACCEPT,
+            }
         )
         if not response.is_success:
             raise OAuthError(f"Token exchange failed: HTTP {response.status_code}")
@@ -456,14 +458,12 @@ class MitIDAuthClient:
 
     async def _refresh(self, refresh_token: str) -> dict[str, Any]:
         _LOGGER.info("Refreshing the access token at %s", diagnostic_url(_TOKEN_URL))
-        response = await self._session.post_form(
-            _TOKEN_URL,
+        response = await self._post_token(
             {
                 "grant_type": "refresh_token",
                 "client_id": OAUTH_CLIENT_ID,
                 "refresh_token": refresh_token,
-            },
-            headers=_JSON_ACCEPT,
+            }
         )
         status = response.status_code
         if response.is_success:
