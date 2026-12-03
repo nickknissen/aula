@@ -193,9 +193,8 @@ class MitIDLogin:
 
     def __init__(
         self,
-        client: httpx.AsyncClient,
+        session: PageSession,
         *,
-        user_agent: str,
         mitid_username: str,
         auth_method: AuthMethod = "app",
         on_qr_codes: Callable[[qrcode.QRCode, qrcode.QRCode], None] | None = None,
@@ -205,8 +204,7 @@ class MitIDLogin:
         on_password: Callable[[], Awaitable[str]] | None = None,
         on_identity_selected: Callable[[list[str]], Awaitable[int]] | None = None,
     ) -> None:
-        self._client = client
-        self._session = PageSession(client, user_agent)
+        self._session = session
         self._mitid_username = mitid_username
         self._auth_method: AuthMethod = auth_method
         self._on_qr_codes = on_qr_codes
@@ -281,7 +279,7 @@ class MitIDLogin:
         browser = BrowserClient(
             checksum,
             authentication_session_id,
-            self._client,
+            self._session.client,
             on_qr_codes=self._on_qr_codes,
             on_qr_done=self._on_qr_done,
             on_otp_code=self._on_otp_code,

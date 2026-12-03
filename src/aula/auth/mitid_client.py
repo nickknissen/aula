@@ -260,8 +260,7 @@ class MitIDAuthClient:
         idp_page = await self._open_broker(broker_url)
         mitid_url = await self._choose_mitid(idp_page)
         self._mitid_login = MitIDLogin(
-            self._client,
-            user_agent=USER_AGENT,
+            self._session,
             mitid_username=self._mitid_username,
             auth_method=self._auth_method,
             on_qr_codes=guard.sync(self._on_qr_codes),
