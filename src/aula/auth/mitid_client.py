@@ -113,10 +113,10 @@ class _CallbackGuard:
     """Remembers what the caller's callbacks raised, so it can reach them unchanged."""
 
     def __init__(self) -> None:
-        self._raised: list[BaseException] = []
+        self._raised: BaseException | None = None
 
     def raised(self, error: BaseException) -> bool:
-        return any(error is seen for seen in self._raised)
+        return error is self._raised
 
     def sync[**P, R](self, callback: Callable[P, R] | None) -> Callable[P, R] | None:
         if callback is None:
@@ -126,7 +126,7 @@ class _CallbackGuard:
             try:
                 return callback(*args, **kwargs)
             except Exception as error:
-                self._raised.append(error)
+                self._raised = error
                 raise
 
         return guarded
@@ -141,7 +141,7 @@ class _CallbackGuard:
             try:
                 return await callback(*args, **kwargs)
             except Exception as error:
-                self._raised.append(error)
+                self._raised = error
                 raise
 
         return guarded
