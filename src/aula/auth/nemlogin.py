@@ -55,6 +55,10 @@ def element_text(tag: Tag, selector: str) -> str:
     return element.get_text(" ", strip=True) if element is not None else ""
 
 
+def with_page_text(message: str, page_text: str) -> str:
+    return f"{message}: {page_text}" if page_text else message
+
+
 class PageSession:
     """Sends requests through the caller's client, one redirect at a time.
 
@@ -148,12 +152,6 @@ class PageSession:
         )
 
 
-def _expect_page(response: httpx.Response, purpose: str) -> BeautifulSoup:
-    if response.status_code != 200:
-        raise SAMLError(f"{purpose}: unexpected HTTP {response.status_code}")
-    return BeautifulSoup(response.text, "html.parser")
-
-
 def _decode_base64(text: str) -> bytes:
     return base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
 
@@ -228,7 +226,10 @@ class MitIDLogin:
 
     async def _open_mitid_page(self, mitid_url: httpx.URL) -> str:
         _LOGGER.info("Opening the MitID page at %s", diagnostic_url(mitid_url))
-        soup = _expect_page(await self._session.get(mitid_url), "Opening the MitID page")
+        response = await self._session.get(mitid_url)
+        if response.status_code != 200:
+            raise SAMLError(f"Opening the MitID page: unexpected HTTP {response.status_code}")
+        soup = BeautifulSoup(response.text, "html.parser")
         field = soup.find("input", attrs={"name": _VERIFICATION_TOKEN})
         if not isinstance(field, Tag) or not field.get("value"):
             raise SAMLError(f"Opening the MitID page: no {_VERIFICATION_TOKEN} field")
@@ -382,4 +383,4 @@ class MitIDLogin:
         )
         _LOGGER.warning(message)
         error_text = element_text(soup, ".validation-summary-errors")
-        raise SAMLError(f"{message}: {error_text}" if error_text else message)
+        raise SAMLError(with_page_text(message, error_text))

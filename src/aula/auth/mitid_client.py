@@ -47,6 +47,7 @@ from .nemlogin import (
     element_text,
     find_form_with_input,
     redirect_target,
+    with_page_text,
 )
 
 _LOGGER = credential_logger(__name__)
@@ -368,11 +369,12 @@ class MitIDAuthClient:
                 response = await self._session.post_form(response.url.join(action), fields)
 
         if not response.is_redirect:
-            error_text = element_text(_soup(response), "#kc-error-message") or element_text(
-                _soup(response), "#kc-page-title"
+            refusal = _soup(response)
+            error_text = element_text(refusal, "#kc-error-message") or element_text(
+                refusal, "#kc-page-title"
             )
             message = f"No redirect from post-broker-login: HTTP {response.status_code}"
-            raise SAMLError(f"{message}: {error_text}" if error_text else message)
+            raise SAMLError(with_page_text(message, error_text))
         return await self._follow(response, purpose)
 
     @staticmethod
@@ -384,7 +386,7 @@ class MitIDAuthClient:
                 f"organisation: {feedback}"
             )
         message = f"The post-broker-login page has no form: HTTP {page.status_code}"
-        return SAMLError(f"{message}: {feedback}" if feedback else message)
+        return SAMLError(with_page_text(message, feedback))
 
     async def _hand_saml_to_aula(self, page: httpx.Response) -> httpx.URL:
         purpose = "Handing the SAML response to Aula"
