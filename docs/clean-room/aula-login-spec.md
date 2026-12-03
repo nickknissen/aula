@@ -538,3 +538,11 @@ therefore writes no code for the new files. The implementer has read neither.
 
 An independent reviewer, under the same reading rules as the implementer, checked this
 document against the allowed sources on 2026-12-02 before it was handed over.
+
+The implementer reported one departure from the reading list: the first 80 lines of
+`docs/aula-authentication.md`, this project's own prose about the OAuth constants and the
+order of the browser login. It holds no code, and the old client's private names had been
+removed from it in the removal commit.
+
+Both new modules passed a live login through the MitID app and a live refresh, made the way
+hass-aula calls it, on 2026-12-03.
