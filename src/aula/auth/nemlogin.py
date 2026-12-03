@@ -217,14 +217,12 @@ class MitIDLogin:
 
     async def login(self, mitid_url: httpx.URL) -> SamlResponsePage:
         verification_token = await self._open_mitid_page(mitid_url)
-        session_uuid, challenge = self._session_storage(mitid_url.host)
+        session_storage = self._session_storage(mitid_url.host)
         checksum, authentication_session_id = await self._start_mitid(
-            mitid_url, verification_token, session_uuid, challenge
+            mitid_url, verification_token, session_storage
         )
         auth_code = await self._approve(checksum, authentication_session_id)
-        return await self._finish_mitid(
-            mitid_url, verification_token, auth_code, session_uuid, challenge
-        )
+        return await self._finish_mitid(mitid_url, verification_token, auth_code, session_storage)
 
     async def _open_mitid_page(self, mitid_url: httpx.URL) -> str:
         _LOGGER.info("Opening the MitID page at %s", diagnostic_url(mitid_url))
@@ -234,7 +232,7 @@ class MitIDLogin:
             raise SAMLError(f"Opening the MitID page: no {_VERIFICATION_TOKEN} field")
         return str(field["value"])
 
-    def _session_storage(self, host: str) -> tuple[str, str]:
+    def _session_storage(self, host: str) -> dict[str, str]:
         """The values the MitID page's script copies from these cookies into session storage."""
         session_uuid = self._session.cookie(_SESSION_UUID_COOKIE, host)
         challenge = self._session.cookie(_CHALLENGE_COOKIE, host)
@@ -243,10 +241,13 @@ class MitIDLogin:
                 f"MitID session: the {_SESSION_UUID_COOKIE} or {_CHALLENGE_COOKIE} "
                 "cookie is missing"
             )
-        return session_uuid, challenge
+        return {
+            "SessionStorageActiveSessionUuid": session_uuid,
+            "SessionStorageActiveChallenge": challenge,
+        }
 
     async def _start_mitid(
-        self, mitid_url: httpx.URL, verification_token: str, session_uuid: str, challenge: str
+        self, mitid_url: httpx.URL, verification_token: str, session_storage: dict[str, str]
     ) -> tuple[str, str]:
         initialize_url = mitid_url.join("/login/mitid/initialize")
         _LOGGER.info("Starting MitID at %s", diagnostic_url(initialize_url))
@@ -254,8 +255,7 @@ class MitIDLogin:
             initialize_url,
             {
                 _VERIFICATION_TOKEN: verification_token,
-                "SessionStorageActiveSessionUuid": session_uuid,
-                "SessionStorageActiveChallenge": challenge,
+                **session_storage,
             },
             headers={
                 "X-Requested-With": "XMLHttpRequest",
@@ -325,8 +325,7 @@ class MitIDLogin:
         mitid_url: httpx.URL,
         verification_token: str,
         auth_code: str,
-        session_uuid: str,
-        challenge: str,
+        session_storage: dict[str, str],
     ) -> SamlResponsePage:
         _LOGGER.info("Finishing MitID at %s", diagnostic_url(mitid_url))
         response = await self._session.post_form(
@@ -338,8 +337,7 @@ class MitIDLogin:
                 "MitIDAuthCode": auth_code,
                 "MitIDAuthenticationCancelled": "",
                 "MitIDCoreClientError": "",
-                "SessionStorageActiveSessionUuid": session_uuid,
-                "SessionStorageActiveChallenge": challenge,
+                **session_storage,
             },
         )
         response = await self._session.follow(response, purpose="Finishing MitID")
@@ -364,12 +362,10 @@ class MitIDLogin:
         if not isinstance(index, int) or not 0 <= index < len(links):
             raise MitIDError(f"Identity choice {index!r} is not one of the {len(links)} offered")
 
-        session_uuid, challenge = self._session_storage(response.url.host)
         fields = {
             **_hidden_inputs(soup),
             "ChosenOptionJson": str(links[index]["data-loginoptions"]),
-            "SessionStorageActiveSessionUuid": session_uuid,
-            "SessionStorageActiveChallenge": challenge,
+            **self._session_storage(response.url.host),
         }
         chosen = await self._session.post_form(response.url, fields)
         return await self._session.follow(chosen, purpose="Choosing a MitID identity")
