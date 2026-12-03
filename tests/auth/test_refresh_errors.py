@@ -1,5 +1,8 @@
 """How refresh_access_token answers each kind of token server reply."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import httpx
 import pytest
 
@@ -15,7 +18,8 @@ from aula.auth.mitid_client import MitIDAuthClient
 ORIGINAL = {"access_token": "old-access", "refresh_token": "old-refresh"}
 
 
-async def refresh(handler) -> tuple[MitIDAuthClient, list[httpx.Request]]:
+@asynccontextmanager
+async def recording_client(handler) -> AsyncIterator[tuple[MitIDAuthClient, list[httpx.Request]]]:
     sent: list[httpx.Request] = []
 
     def record(request: httpx.Request) -> httpx.Response:
@@ -25,6 +29,11 @@ async def refresh(handler) -> tuple[MitIDAuthClient, list[httpx.Request]]:
     async with httpx.AsyncClient(transport=httpx.MockTransport(record)) as http:
         client = MitIDAuthClient("", httpx_client=http)
         client.tokens = dict(ORIGINAL)
+        yield client, sent
+
+
+async def refresh(handler) -> tuple[MitIDAuthClient, list[httpx.Request]]:
+    async with recording_client(handler) as (client, sent):
         await client.refresh_access_token("old-refresh")
         return client, sent
 
@@ -95,15 +104,7 @@ def refused(request: httpx.Request) -> httpx.Response:
     ],
 )
 async def test_refresh_failures_raise_and_leave_tokens_unchanged(handler, error, message):
-    sent: list[httpx.Request] = []
-
-    def record(request: httpx.Request) -> httpx.Response:
-        sent.append(request)
-        return handler(request)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(record)) as http:
-        client = MitIDAuthClient("", httpx_client=http)
-        client.tokens = dict(ORIGINAL)
+    async with recording_client(handler) as (client, sent):
         with pytest.raises(error, match=message) as caught:
             await client.refresh_access_token("old-refresh")
     assert isinstance(caught.value, MitIDAuthError)
