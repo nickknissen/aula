@@ -180,7 +180,7 @@ class MitIDAuthClient:
         )
         self._session = PageSession(self._client, USER_AGENT)
         self._mitid_login: MitIDLogin | None = None
-        self._tokens: dict[str, Any] | None = None
+        self.tokens: dict[str, Any] | None = None
 
     async def __aenter__(self) -> Self:
         return self
@@ -193,20 +193,12 @@ class MitIDAuthClient:
             await self._client.aclose()
 
     @property
-    def tokens(self) -> dict[str, Any] | None:
-        return self._tokens
-
-    @tokens.setter
-    def tokens(self, tokens: dict[str, Any] | None) -> None:
-        self._tokens = tokens
-
-    @property
     def access_token(self) -> str | None:
-        return self._tokens.get("access_token") if self._tokens else None
+        return self.tokens.get("access_token") if self.tokens else None
 
     @property
     def refresh_token(self) -> str | None:
-        return self._tokens.get("refresh_token") if self._tokens else None
+        return self.tokens.get("refresh_token") if self.tokens else None
 
     @property
     def is_authenticated(self) -> bool:
@@ -250,7 +242,7 @@ class MitIDAuthClient:
             raise MitIDAuthError(
                 f"Authentication failed: unexpected {type(error).__name__}"
             ) from error
-        self._tokens = tokens
+        self.tokens = tokens
         return {"success": True, "tokens": tokens}
 
     async def _log_in(self, guard: _CallbackGuard) -> dict[str, Any]:
@@ -476,8 +468,8 @@ class MitIDAuthClient:
             tokens = _token_dict(response, "Token refresh failed")
             if not tokens.get("refresh_token"):
                 tokens["refresh_token"] = refresh_token
-            self._tokens = _with_expiry(tokens)
-            return self._tokens
+            self.tokens = _with_expiry(tokens)
+            return self.tokens
         # Aula answers a redirect, a timeout or a 5xx while it is down for maintenance.
         if status == 408 or response.is_server_error or 300 <= status < 400:
             raise TokenServerUnavailableError(status)
