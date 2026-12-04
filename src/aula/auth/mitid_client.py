@@ -47,6 +47,7 @@ from .nemlogin import (
     element_text,
     find_form_with_input,
     redirect_target,
+    with_page_text,
 )
 
 _LOGGER = credential_logger(__name__)
@@ -55,7 +56,6 @@ _AUTH_METHODS: dict[str, AuthMethod] = {"app": "app", "token": "token"}
 _BUTTON_TYPES = {"submit", "button", "image", "reset"}
 _PARENT_ROLE = "KONTAKT"
 _TOKEN_URL = f"{AUTH_BASE_URL}{OAUTH_TOKEN_PATH}"
-_JSON_ACCEPT = {"Accept": "application/json"}
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -77,13 +77,6 @@ def _refuse_security_check(url: httpx.URL) -> None:
 
 def _soup(response: httpx.Response) -> BeautifulSoup:
     return BeautifulSoup(response.text, "html.parser")
-
-
-def _post_form(soup: BeautifulSoup) -> Tag | None:
-    for form in soup.find_all("form"):
-        if isinstance(form, Tag) and str(form.get("method", "")).lower() == "post":
-            return form
-    return None
 
 
 def _form_inputs(form: Tag) -> tuple[str, dict[str, str]]:
@@ -119,10 +112,10 @@ class _CallbackGuard:
     """Remembers what the caller's callbacks raised, so it can reach them unchanged."""
 
     def __init__(self) -> None:
-        self._raised: list[BaseException] = []
+        self._raised: BaseException | None = None
 
     def raised(self, error: BaseException) -> bool:
-        return any(error is seen for seen in self._raised)
+        return error is self._raised
 
     def sync[**P, R](self, callback: Callable[P, R] | None) -> Callable[P, R] | None:
         if callback is None:
@@ -132,7 +125,7 @@ class _CallbackGuard:
             try:
                 return callback(*args, **kwargs)
             except Exception as error:
-                self._raised.append(error)
+                self._raised = error
                 raise
 
         return guarded
@@ -147,7 +140,7 @@ class _CallbackGuard:
             try:
                 return await callback(*args, **kwargs)
             except Exception as error:
-                self._raised.append(error)
+                self._raised = error
                 raise
 
         return guarded
@@ -187,7 +180,7 @@ class MitIDAuthClient:
         )
         self._session = PageSession(self._client, USER_AGENT)
         self._mitid_login: MitIDLogin | None = None
-        self._tokens: dict[str, Any] | None = None
+        self.tokens: dict[str, Any] | None = None
 
     async def __aenter__(self) -> Self:
         return self
@@ -200,20 +193,12 @@ class MitIDAuthClient:
             await self._client.aclose()
 
     @property
-    def tokens(self) -> dict[str, Any] | None:
-        return self._tokens
-
-    @tokens.setter
-    def tokens(self, tokens: dict[str, Any] | None) -> None:
-        self._tokens = tokens
-
-    @property
     def access_token(self) -> str | None:
-        return self._tokens.get("access_token") if self._tokens else None
+        return self.tokens.get("access_token") if self.tokens else None
 
     @property
     def refresh_token(self) -> str | None:
-        return self._tokens.get("refresh_token") if self._tokens else None
+        return self.tokens.get("refresh_token") if self.tokens else None
 
     @property
     def is_authenticated(self) -> bool:
@@ -222,12 +207,12 @@ class MitIDAuthClient:
     @property
     def cookies(self) -> dict[str, str]:
         """Cookies for aula.dk and its subdomains, the ones Aula's API session needs."""
-        cookies: dict[str, str] = {}
-        for cookie in self._client.cookies.jar:
-            domain = cookie.domain.lstrip(".")
-            if (domain == "aula.dk" or domain.endswith(".aula.dk")) and cookie.value is not None:
-                cookies[cookie.name] = cookie.value
-        return cookies
+        return {
+            cookie.name: cookie.value
+            for cookie in self._client.cookies.jar
+            if cookie.value is not None
+            and (cookie.domain.lstrip(".") == "aula.dk" or cookie.domain.endswith(".aula.dk"))
+        }
 
     @property
     def mitid_client(self) -> BrowserClient | None:
@@ -257,7 +242,7 @@ class MitIDAuthClient:
             raise MitIDAuthError(
                 f"Authentication failed: unexpected {type(error).__name__}"
             ) from error
-        self._tokens = tokens
+        self.tokens = tokens
         return {"success": True, "tokens": tokens}
 
     async def _log_in(self, guard: _CallbackGuard) -> dict[str, Any]:
@@ -267,8 +252,7 @@ class MitIDAuthClient:
         idp_page = await self._open_broker(broker_url)
         mitid_url = await self._choose_mitid(idp_page)
         self._mitid_login = MitIDLogin(
-            self._client,
-            user_agent=USER_AGENT,
+            self._session,
             mitid_username=self._mitid_username,
             auth_method=self._auth_method,
             on_qr_codes=guard.sync(self._on_qr_codes),
@@ -289,7 +273,7 @@ class MitIDAuthClient:
         self, response: httpx.Response, purpose: str, **kwargs: Any
     ) -> httpx.Response:
         return await self._session.follow(
-            response, error=SAMLError, purpose=purpose, check=_refuse_security_check, **kwargs
+            response, purpose=purpose, check=_refuse_security_check, **kwargs
         )
 
     async def _start_oauth(self, state: str, challenge: str) -> httpx.URL:
@@ -326,15 +310,7 @@ class MitIDAuthClient:
 
     async def _choose_mitid(self, idp_page: httpx.Response) -> httpx.URL:
         purpose = "Choosing MitID at the broker"
-        form = next(
-            (
-                form
-                for form in _soup(idp_page).find_all("form")
-                if isinstance(form, Tag)
-                and form.find(True, attrs={"name": "selectedIdp", "value": "nemlogin3"})
-            ),
-            None,
-        )
+        form = _soup(idp_page).select_one("form:has([name=selectedIdp][value=nemlogin3])")
         if form is None:
             raise SAMLError(f"{purpose}: no MitID choice on the page (HTTP {idp_page.status_code})")
         action, _ = parse_form(form)
@@ -371,7 +347,7 @@ class MitIDAuthClient:
         _LOGGER.info("Step 9: opening %s", diagnostic_url(redirect_target(redirect)))
         page = await self._follow(redirect, purpose)
         soup = _soup(page)
-        form = _post_form(soup)
+        form = soup.select_one("form[method=post i]")
         if form is None:
             raise self._broker_page_error(page, soup)
 
@@ -392,11 +368,12 @@ class MitIDAuthClient:
                 response = await self._session.post_form(response.url.join(action), fields)
 
         if not response.is_redirect:
-            error_text = element_text(_soup(response), "#kc-error-message") or element_text(
-                _soup(response), "#kc-page-title"
+            refusal = _soup(response)
+            error_text = element_text(refusal, "#kc-error-message") or element_text(
+                refusal, "#kc-page-title"
             )
             message = f"No redirect from post-broker-login: HTTP {response.status_code}"
-            raise SAMLError(f"{message}: {error_text}" if error_text else message)
+            raise SAMLError(with_page_text(message, error_text))
         return await self._follow(response, purpose)
 
     @staticmethod
@@ -408,14 +385,11 @@ class MitIDAuthClient:
                 f"organisation: {feedback}"
             )
         message = f"The post-broker-login page has no form: HTTP {page.status_code}"
-        return SAMLError(f"{message}: {feedback}" if feedback else message)
+        return SAMLError(with_page_text(message, feedback))
 
     async def _hand_saml_to_aula(self, page: httpx.Response) -> httpx.URL:
         purpose = "Handing the SAML response to Aula"
-        soup = _soup(page)
-        form = soup.find("form", id="saml-post-binding")
-        if not (isinstance(form, Tag) and form.find("input", attrs={"name": "SAMLResponse"})):
-            form = find_form_with_input(soup, "SAMLResponse")
+        form = find_form_with_input(_soup(page), "SAMLResponse")
         if form is None:
             raise SAMLError(f"{purpose}: no SAMLResponse form (HTTP {page.status_code})")
         action, fields = _form_inputs(form)
@@ -444,18 +418,21 @@ class MitIDAuthClient:
             raise OAuthError("No authorization code in the redirect to the app")
         return code
 
+    async def _post_token(self, fields: dict[str, str]) -> httpx.Response:
+        return await self._session.post_form(
+            _TOKEN_URL, fields, headers={"Accept": "application/json"}
+        )
+
     async def _exchange_code(self, code: str, verifier: str) -> dict[str, Any]:
         _LOGGER.info("Step 12: exchanging the code for tokens at %s", diagnostic_url(_TOKEN_URL))
-        response = await self._session.post_form(
-            _TOKEN_URL,
+        response = await self._post_token(
             {
                 "grant_type": "authorization_code",
                 "code": code,
                 "redirect_uri": APP_REDIRECT_URI,
                 "client_id": OAUTH_CLIENT_ID,
                 "code_verifier": verifier,
-            },
-            headers=_JSON_ACCEPT,
+            }
         )
         if not response.is_success:
             raise OAuthError(f"Token exchange failed: HTTP {response.status_code}")
@@ -481,22 +458,20 @@ class MitIDAuthClient:
 
     async def _refresh(self, refresh_token: str) -> dict[str, Any]:
         _LOGGER.info("Refreshing the access token at %s", diagnostic_url(_TOKEN_URL))
-        response = await self._session.post_form(
-            _TOKEN_URL,
+        response = await self._post_token(
             {
                 "grant_type": "refresh_token",
                 "client_id": OAUTH_CLIENT_ID,
                 "refresh_token": refresh_token,
-            },
-            headers=_JSON_ACCEPT,
+            }
         )
         status = response.status_code
         if response.is_success:
             tokens = _token_dict(response, "Token refresh failed")
             if not tokens.get("refresh_token"):
                 tokens["refresh_token"] = refresh_token
-            self._tokens = _with_expiry(tokens)
-            return self._tokens
+            self.tokens = _with_expiry(tokens)
+            return self.tokens
         # Aula answers a redirect, a timeout or a 5xx while it is down for maintenance.
         if status == 408 or response.is_server_error or 300 <= status < 400:
             raise TokenServerUnavailableError(status)

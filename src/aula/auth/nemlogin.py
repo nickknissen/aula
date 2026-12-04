@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup, Tag
 
 from ..utils.diagnostics import credential_logger, diagnostic_url
 from .browser_client import BrowserClient
-from .exceptions import MitIDAuthError, MitIDError, SAMLError
+from .exceptions import MitIDError, SAMLError
 
 _LOGGER = credential_logger(__name__)
 
@@ -47,15 +47,16 @@ def redirect_target(response: httpx.Response) -> httpx.URL:
 
 
 def find_form_with_input(soup: BeautifulSoup, name: str) -> Tag | None:
-    for form in soup.find_all("form"):
-        if isinstance(form, Tag) and form.find("input", attrs={"name": name}):
-            return form
-    return None
+    return soup.select_one(f'form:has(input[name="{name}"])')
 
 
-def element_text(soup: BeautifulSoup, selector: str) -> str:
-    element = soup.select_one(selector)
-    return element.get_text(" ", strip=True) if isinstance(element, Tag) else ""
+def element_text(tag: Tag, selector: str) -> str:
+    element = tag.select_one(selector)
+    return element.get_text(" ", strip=True) if element is not None else ""
+
+
+def with_page_text(message: str, page_text: str) -> str:
+    return f"{message}: {page_text}" if page_text else message
 
 
 class PageSession:
@@ -107,7 +108,6 @@ class PageSession:
         self,
         response: httpx.Response,
         *,
-        error: type[MitIDAuthError],
         purpose: str,
         stop_before: Callable[[httpx.URL], bool] | None = None,
         check: Callable[[httpx.URL], None] | None = None,
@@ -125,7 +125,7 @@ class PageSession:
                 check(target)
             hops += 1
             if hops > MAX_REDIRECTS:
-                raise error(f"{purpose}: more than {MAX_REDIRECTS} redirects in a row")
+                raise SAMLError(f"{purpose}: more than {MAX_REDIRECTS} redirects in a row")
             _LOGGER.debug("%s: redirected to %s", purpose, diagnostic_url(target))
             if response.status_code in (307, 308):
                 sent = response.request
@@ -142,16 +142,14 @@ class PageSession:
 
     def cookie(self, name: str, host: str) -> str | None:
         """Read a cookie set for exactly ``host``, with or without a leading dot."""
-        for cookie in self.client.cookies.jar:
-            if cookie.name == name and cookie.domain.lstrip(".") == host:
-                return cookie.value
-        return None
-
-
-def _expect_page(response: httpx.Response, purpose: str) -> BeautifulSoup:
-    if response.status_code != 200:
-        raise SAMLError(f"{purpose}: unexpected HTTP {response.status_code}")
-    return BeautifulSoup(response.text, "html.parser")
+        return next(
+            (
+                cookie.value
+                for cookie in self.client.cookies.jar
+                if cookie.name == name and cookie.domain.lstrip(".") == host
+            ),
+            None,
+        )
 
 
 def _decode_base64(text: str) -> bytes:
@@ -174,19 +172,17 @@ def _read_aux(payload: object) -> tuple[str, str]:
 
 
 def _identity_label(link: Tag) -> str:
-    name = link.find("div", class_="list-link-text")
-    detail = link.find("div", class_="link-list-detail")
-    name_text = name.get_text(" ", strip=True) if isinstance(name, Tag) else ""
-    detail_text = detail.get_text(" ", strip=True) if isinstance(detail, Tag) else ""
-    return f"{name_text} ({detail_text})" if detail_text else name_text
+    name = element_text(link, "div.list-link-text")
+    detail = element_text(link, "div.link-list-detail")
+    return f"{name} ({detail})" if detail else name
 
 
 def _hidden_inputs(soup: BeautifulSoup) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    for field in soup.find_all("input", attrs={"type": "hidden"}):
-        if isinstance(field, Tag) and field.get("name"):
-            fields[str(field["name"])] = str(field.get("value", ""))
-    return fields
+    return {
+        str(field["name"]): str(field.get("value", ""))
+        for field in soup.select('input[type="hidden" s][name]')
+        if field["name"]
+    }
 
 
 class MitIDLogin:
@@ -197,9 +193,8 @@ class MitIDLogin:
 
     def __init__(
         self,
-        client: httpx.AsyncClient,
+        session: PageSession,
         *,
-        user_agent: str,
         mitid_username: str,
         auth_method: AuthMethod = "app",
         on_qr_codes: Callable[[qrcode.QRCode, qrcode.QRCode], None] | None = None,
@@ -209,8 +204,7 @@ class MitIDLogin:
         on_password: Callable[[], Awaitable[str]] | None = None,
         on_identity_selected: Callable[[list[str]], Awaitable[int]] | None = None,
     ) -> None:
-        self._client = client
-        self._session = PageSession(client, user_agent)
+        self._session = session
         self._mitid_username = mitid_username
         self._auth_method: AuthMethod = auth_method
         self._on_qr_codes = on_qr_codes
@@ -223,24 +217,25 @@ class MitIDLogin:
 
     async def login(self, mitid_url: httpx.URL) -> SamlResponsePage:
         verification_token = await self._open_mitid_page(mitid_url)
-        session_uuid, challenge = self._session_storage(mitid_url.host)
+        session_storage = self._session_storage(mitid_url.host)
         checksum, authentication_session_id = await self._start_mitid(
-            mitid_url, verification_token, session_uuid, challenge
+            mitid_url, verification_token, session_storage
         )
         auth_code = await self._approve(checksum, authentication_session_id)
-        return await self._finish_mitid(
-            mitid_url, verification_token, auth_code, session_uuid, challenge
-        )
+        return await self._finish_mitid(mitid_url, verification_token, auth_code, session_storage)
 
     async def _open_mitid_page(self, mitid_url: httpx.URL) -> str:
         _LOGGER.info("Opening the MitID page at %s", diagnostic_url(mitid_url))
-        soup = _expect_page(await self._session.get(mitid_url), "Opening the MitID page")
+        response = await self._session.get(mitid_url)
+        if response.status_code != 200:
+            raise SAMLError(f"Opening the MitID page: unexpected HTTP {response.status_code}")
+        soup = BeautifulSoup(response.text, "html.parser")
         field = soup.find("input", attrs={"name": _VERIFICATION_TOKEN})
         if not isinstance(field, Tag) or not field.get("value"):
             raise SAMLError(f"Opening the MitID page: no {_VERIFICATION_TOKEN} field")
         return str(field["value"])
 
-    def _session_storage(self, host: str) -> tuple[str, str]:
+    def _session_storage(self, host: str) -> dict[str, str]:
         """The values the MitID page's script copies from these cookies into session storage."""
         session_uuid = self._session.cookie(_SESSION_UUID_COOKIE, host)
         challenge = self._session.cookie(_CHALLENGE_COOKIE, host)
@@ -249,10 +244,13 @@ class MitIDLogin:
                 f"MitID session: the {_SESSION_UUID_COOKIE} or {_CHALLENGE_COOKIE} "
                 "cookie is missing"
             )
-        return session_uuid, challenge
+        return {
+            "SessionStorageActiveSessionUuid": session_uuid,
+            "SessionStorageActiveChallenge": challenge,
+        }
 
     async def _start_mitid(
-        self, mitid_url: httpx.URL, verification_token: str, session_uuid: str, challenge: str
+        self, mitid_url: httpx.URL, verification_token: str, session_storage: dict[str, str]
     ) -> tuple[str, str]:
         initialize_url = mitid_url.join("/login/mitid/initialize")
         _LOGGER.info("Starting MitID at %s", diagnostic_url(initialize_url))
@@ -260,8 +258,7 @@ class MitIDLogin:
             initialize_url,
             {
                 _VERIFICATION_TOKEN: verification_token,
-                "SessionStorageActiveSessionUuid": session_uuid,
-                "SessionStorageActiveChallenge": challenge,
+                **session_storage,
             },
             headers={
                 "X-Requested-With": "XMLHttpRequest",
@@ -285,7 +282,7 @@ class MitIDLogin:
         browser = BrowserClient(
             checksum,
             authentication_session_id,
-            self._client,
+            self._session.client,
             on_qr_codes=self._on_qr_codes,
             on_qr_done=self._on_qr_done,
             on_otp_code=self._on_otp_code,
@@ -331,8 +328,7 @@ class MitIDLogin:
         mitid_url: httpx.URL,
         verification_token: str,
         auth_code: str,
-        session_uuid: str,
-        challenge: str,
+        session_storage: dict[str, str],
     ) -> SamlResponsePage:
         _LOGGER.info("Finishing MitID at %s", diagnostic_url(mitid_url))
         response = await self._session.post_form(
@@ -344,11 +340,10 @@ class MitIDLogin:
                 "MitIDAuthCode": auth_code,
                 "MitIDAuthenticationCancelled": "",
                 "MitIDCoreClientError": "",
-                "SessionStorageActiveSessionUuid": session_uuid,
-                "SessionStorageActiveChallenge": challenge,
+                **session_storage,
             },
         )
-        response = await self._session.follow(response, error=SAMLError, purpose="Finishing MitID")
+        response = await self._session.follow(response, purpose="Finishing MitID")
         if response.status_code == 200 and response.url.path == "/loginoption":
             response = await self._choose_identity(response)
         return self._saml_response_page(response)
@@ -370,17 +365,13 @@ class MitIDLogin:
         if not isinstance(index, int) or not 0 <= index < len(links):
             raise MitIDError(f"Identity choice {index!r} is not one of the {len(links)} offered")
 
-        session_uuid, challenge = self._session_storage(response.url.host)
         fields = {
             **_hidden_inputs(soup),
             "ChosenOptionJson": str(links[index]["data-loginoptions"]),
-            "SessionStorageActiveSessionUuid": session_uuid,
-            "SessionStorageActiveChallenge": challenge,
+            **self._session_storage(response.url.host),
         }
         chosen = await self._session.post_form(response.url, fields)
-        return await self._session.follow(
-            chosen, error=SAMLError, purpose="Choosing a MitID identity"
-        )
+        return await self._session.follow(chosen, purpose="Choosing a MitID identity")
 
     def _saml_response_page(self, response: httpx.Response) -> SamlResponsePage:
         soup = BeautifulSoup(response.text, "html.parser")
@@ -392,4 +383,4 @@ class MitIDLogin:
         )
         _LOGGER.warning(message)
         error_text = element_text(soup, ".validation-summary-errors")
-        raise SAMLError(f"{message}: {error_text}" if error_text else message)
+        raise SAMLError(with_page_text(message, error_text))
