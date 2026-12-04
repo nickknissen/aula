@@ -8,7 +8,7 @@ import json
 import time
 import uuid
 from collections.abc import Callable
-from typing import Any, Self
+from typing import Any, Self, cast
 
 import httpx
 import qrcode
@@ -67,15 +67,22 @@ class _ComputeTimer:
         return int(self._elapsed * 1000)
 
 
-def _extract_next_authenticator(response_json: dict) -> dict[str, str]:
-    """Extract authenticator fields from a /next response."""
-    next_auth = response_json["nextAuthenticator"]
-    return {
-        "type": next_auth["authenticatorType"],
-        "session_flow_key": next_auth["authenticatorSessionFlowKey"],
-        "eafe_hash": next_auth["eafeHash"],
-        "session_id": next_auth["authenticatorSessionId"],
-    }
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _first_error_code(response_json: dict) -> str | None:
+    errors = response_json.get("errors")
+    return errors[0].get("errorCode", "") if errors else None
+
+
+def _qr_code(part: int, binding_half: str, update_count: int) -> qrcode.QRCode:
+    """One of the two codes MitID's web client alternates between."""
+    code = qrcode.QRCode(border=1)
+    payload = {"v": 1, "p": part, "t": 2, "h": binding_half, "uc": update_count}
+    code.add_data(json.dumps(payload, separators=(",", ":")))
+    code.make()
+    return code
 
 
 def _check_authenticator_errors(response_json: dict) -> None:
@@ -139,6 +146,20 @@ class BrowserClient:
     async def _put(self, url: str, **kwargs: Any) -> httpx.Response:
         return await self._client.put(url, headers=self._headers, **kwargs)
 
+    async def _post_ok(self, url: str, failure: str, **kwargs: Any) -> httpx.Response:
+        """POST, raising ``MitIDError("<failure>: HTTP <status>")`` unless it succeeds."""
+        r = await self._post(url, **kwargs)
+        if not r.is_success:
+            raise MitIDError(f"{failure}: HTTP {r.status_code}")
+        return r
+
+    async def _next(self, failure: str, combination_id: str = "") -> dict:
+        """Ask the core client for the next step of the flow."""
+        r = await self._post_ok(
+            self._base_url(version=2) + "/next", failure, json={"combinationId": combination_id}
+        )
+        return r.json()
+
     def _base_url(self, version: int = 1) -> str:
         return f"https://www.mitid.dk/mitid-core-client-backend/v{version}/authentication-sessions/{self._authentication_session_id}"
 
@@ -151,12 +172,13 @@ class BrowserClient:
     def _password_auth_url(self) -> str:
         return f"https://www.mitid.dk/mitid-password-auth/v1/authenticator-sessions/{self._authenticator_session_id}"
 
-    def _set_authenticator_state(self, auth_info: dict[str, str]) -> None:
-        """Update authenticator state from extracted response fields."""
-        self._authenticator_type = auth_info["type"]
-        self._authenticator_session_flow_key = auth_info["session_flow_key"]
-        self._authenticator_eafe_hash = auth_info["eafe_hash"]
-        self._authenticator_session_id = auth_info["session_id"]
+    def _set_authenticator(self, next_response: dict) -> None:
+        """Take over the authenticator a /next response hands out."""
+        authenticator = next_response["nextAuthenticator"]
+        self._authenticator_type = authenticator["authenticatorType"]
+        self._authenticator_session_flow_key = authenticator["authenticatorSessionFlowKey"]
+        self._authenticator_eafe_hash = authenticator["eafeHash"]
+        self._authenticator_session_id = authenticator["authenticatorSessionId"]
 
     async def initialize(self) -> None:
         """Initialize the authentication session and retrieve service provider info."""
@@ -212,18 +234,9 @@ class BrowserClient:
                 raise MitIDError("Authentication session not found")
             raise MitIDError(f"Failed to identify as user ({user_id}): HTTP {r.status_code}")
 
-        r = await self._post(
-            self._base_url(version=2) + "/next",
-            json={"combinationId": ""},
-        )
-        if not r.is_success:
-            raise MitIDError(
-                f"Failed to get authenticators for user ({user_id}): HTTP {r.status_code}"
-            )
-
-        data = r.json()
+        data = await self._next(f"Failed to get authenticators for user ({user_id})")
         _check_authenticator_errors(data)
-        self._set_authenticator_state(_extract_next_authenticator(data))
+        self._set_authenticator(data)
 
         combinations = data["combinations"]
         unsupported = [
@@ -250,10 +263,9 @@ class BrowserClient:
         try:
             await self._select_authenticator("APP")
 
-            r = await self._post(f"{self._app_auth_url()}/init-auth", json={})
-            if not r.is_success:
-                raise MitIDError(f"Failed to request app login: HTTP {r.status_code}")
-
+            r = await self._post_ok(
+                f"{self._app_auth_url()}/init-auth", "Failed to request app login", json={}
+            )
             data = r.json()
             if data.get("errorCode") == "auth.codeapp.authentication.parallel_sessions_detected":
                 raise MitIDError(
@@ -375,24 +387,10 @@ class BrowserClient:
             return
         self._qr_state = (channel_binding, update_count)
         half = len(channel_binding) // 2
-
-        self.qr1 = qrcode.QRCode(border=1)
-        self.qr1.add_data(
-            json.dumps(
-                {"v": 1, "p": 1, "t": 2, "h": channel_binding[:half], "uc": update_count},
-                separators=(",", ":"),
-            )
+        self.qr1, self.qr2 = (
+            _qr_code(part, binding, update_count)
+            for part, binding in ((1, channel_binding[:half]), (2, channel_binding[half:]))
         )
-        self.qr1.make()
-
-        self.qr2 = qrcode.QRCode(border=1)
-        self.qr2.add_data(
-            json.dumps(
-                {"v": 1, "p": 2, "t": 2, "h": channel_binding[half:], "uc": update_count},
-                separators=(",", ":"),
-            )
-        )
-        self.qr2.make()
 
         self.status_message = "Scan QR code with MitID app"
         if self._on_qr_codes:
@@ -409,32 +407,19 @@ class BrowserClient:
             srp = CustomSRP()
             public_a = srp.srp_stage1()
 
-        r = await self._post(
-            f"{self._app_auth_url()}/init",
-            json={"randomA": {"value": public_a}},
+        init_data = await self._srp_init(
+            f"{self._app_auth_url()}/init", public_a, "Failed to init app protocol"
         )
-        if not r.is_success:
-            raise MitIDError(f"Failed to init app protocol: HTTP {r.status_code}")
-
-        init_data = r.json()
-        srp_salt = init_data["srpSalt"]["value"]
-        random_b = init_data["randomB"]["value"]
 
         with timer:
             password = hashlib.sha256(
                 base64.b64decode(response) + self._authenticator_session_flow_key.encode("utf-8")
             ).hexdigest()
+            proof = self._srp_proof(srp, init_data, password)
 
-            m1 = srp.srp_stage3(srp_salt, random_b, password, self._authenticator_session_id)
-
-            flow_value_proof = self._compute_flow_value_proof(srp.session_key_bytes)
-
-        r = await self._post(
-            f"{self._app_auth_url()}/prove",
-            json={"m1": {"value": m1}, "flowValueProof": {"value": flow_value_proof}},
+        r = await self._post_ok(
+            f"{self._app_auth_url()}/prove", "Failed to submit app response proof", json=proof
         )
-        if not r.is_success:
-            raise MitIDError(f"Failed to submit app response proof: HTTP {r.status_code}")
 
         with timer:
             m2 = r.json()["m2"]["value"]
@@ -445,26 +430,13 @@ class BrowserClient:
                 "ascii"
             )
 
-        front_end_time_ms = timer.milliseconds
-
-        r = await self._post(
+        await self._post_ok(
             f"{self._app_auth_url()}/verify",
-            json={
-                "encAuth": auth_enc,
-                "frontEndProcessingTime": front_end_time_ms,
-            },
+            "Failed to verify app response signature",
+            json={"encAuth": auth_enc, "frontEndProcessingTime": timer.milliseconds},
         )
-        if not r.is_success:
-            raise MitIDError(f"Failed to verify app response signature: HTTP {r.status_code}")
 
-        r = await self._post(
-            self._base_url(version=2) + "/next",
-            json={"combinationId": ""},
-        )
-        if not r.is_success:
-            raise MitIDError(f"Failed to prove app login: HTTP {r.status_code}")
-
-        data = r.json()
+        data = await self._next("Failed to prove app login")
         if data.get("errors"):
             raise MitIDError("Could not prove the app login. Please try again.")
 
@@ -481,59 +453,34 @@ class BrowserClient:
             srp = CustomSRP()
             public_a = srp.srp_stage1()
 
-        r = await self._post(
+        init_data = await self._srp_init(
             f"{self._code_token_auth_url()}/codetoken-init",
-            json={"randomA": {"value": public_a}},
+            public_a,
+            "Failed to init token protocol",
         )
-        if not r.is_success:
-            raise MitIDError(f"Failed to init token protocol: HTTP {r.status_code}")
 
-        init_data = r.json()
-        srp_salt = init_data["srpSalt"]["value"]
-        random_b = init_data["randomB"]["value"]
-
-        if self._authenticator_session_flow_key is None or self._authenticator_session_id is None:
+        if self._authenticator_session_flow_key is None:
             raise MitIDError("Token auth requires authenticator session to be established")
 
         with timer:
             # For TOKEN auth the SRP password is the hex-encoded flow key
             password = self._authenticator_session_flow_key.encode("utf-8").hex()
+            proof = self._srp_proof(srp, init_data, password, proof_key_prefix="OTP" + token_digits)
 
-            m1 = srp.srp_stage3(srp_salt, random_b, password, self._authenticator_session_id)
-
-            flow_value_proof = self._compute_flow_value_proof(
-                srp.session_key_bytes, proof_key_prefix="OTP" + token_digits
-            )
-
-        front_end_time_ms = timer.milliseconds
-
-        r = await self._post(
+        await self._post_ok(
             f"{self._code_token_auth_url()}/codetoken-prove",
-            json={
-                "m1": {"value": m1},
-                "flowValueProof": {"value": flow_value_proof},
-                "frontEndProcessingTime": front_end_time_ms,
-            },
+            "Failed to submit token proof",
+            json={**proof, "frontEndProcessingTime": timer.milliseconds},
         )
-        if not r.is_success:
-            raise MitIDError(f"Failed to submit token proof: HTTP {r.status_code}")
 
-        r = await self._post(
-            self._base_url(version=2) + "/next",
-            json={"combinationId": ""},
-        )
-        if not r.is_success:
-            raise MitIDError(f"Failed to advance after token phase: HTTP {r.status_code}")
-
-        data = r.json()
-        errors = data.get("errors")
-        if errors:
-            error_code = errors[0].get("errorCode", "")
+        data = await self._next("Failed to advance after token phase")
+        error_code = _first_error_code(data)
+        if error_code is not None:
             if "TOTP_INVALID" in error_code:
                 raise TokenInvalidError("The token code was rejected. Please try again.")
             raise MitIDError(f"Token authentication error: {error_code}")
 
-        self._set_authenticator_state(_extract_next_authenticator(data))
+        self._set_authenticator(data)
         if self._authenticator_type != "PASSWORD":
             raise MitIDError(
                 f"Expected PASSWORD authenticator after token phase, got {self._authenticator_type}"
@@ -550,20 +497,10 @@ class BrowserClient:
             srp = CustomSRP()
             public_a = srp.srp_stage1()
 
-        r = await self._post(
-            f"{self._password_auth_url()}/init",
-            json={"randomA": {"value": public_a}},
+        init_data = await self._srp_init(
+            f"{self._password_auth_url()}/init", public_a, "Failed to init password protocol"
         )
-        if not r.is_success:
-            raise MitIDError(f"Failed to init password protocol: HTTP {r.status_code}")
-
-        init_data = r.json()
         pbkdf2_salt = init_data["pbkdf2Salt"]["value"]
-        srp_salt = init_data["srpSalt"]["value"]
-        random_b = init_data["randomB"]["value"]
-
-        if self._authenticator_session_id is None:
-            raise MitIDError("Password auth requires authenticator session to be established")
 
         with timer:
             # Derive the SRP password using PBKDF2 (offloaded to avoid blocking the event loop)
@@ -575,47 +512,52 @@ class BrowserClient:
                 20000,
                 32,
             )
-            srp_password = derived.hex()
+            proof = self._srp_proof(srp, init_data, derived.hex())
 
-            m1 = srp.srp_stage3(srp_salt, random_b, srp_password, self._authenticator_session_id)
-
-            flow_value_proof = self._compute_flow_value_proof(srp.session_key_bytes)
-
-        front_end_time_ms = timer.milliseconds
-
-        r = await self._post(
+        await self._post_ok(
             f"{self._password_auth_url()}/password-prove",
-            json={
-                "m1": {"value": m1},
-                "flowValueProof": {"value": flow_value_proof},
-                "frontEndProcessingTime": front_end_time_ms,
-            },
+            "Failed to submit password proof",
+            json={**proof, "frontEndProcessingTime": timer.milliseconds},
         )
-        if not r.is_success:
-            raise MitIDError(f"Failed to submit password proof: HTTP {r.status_code}")
 
-        r = await self._post(
-            self._base_url(version=2) + "/next",
-            json={"combinationId": ""},
-        )
-        if not r.is_success:
-            raise MitIDError(f"Failed to advance after password phase: HTTP {r.status_code}")
-
-        data = r.json()
-        errors = data.get("errors")
-        if errors:
-            error_code = errors[0].get("errorCode", "")
+        data = await self._next("Failed to advance after password phase")
+        error_code = _first_error_code(data)
+        if error_code is not None:
             if "PASSWORD_INVALID" in error_code or "psd2" in error_code:
                 raise PasswordInvalidError("The password was rejected. Please try again.")
             raise MitIDError(f"Password authentication error: {error_code}")
 
         self._finalization_session_id = data["nextSessionId"]
 
+    async def _srp_init(self, url: str, public_a: str, failure: str) -> dict:
+        """Send the client's SRP value A; the answer carries the salts and B."""
+        r = await self._post_ok(url, failure, json={"randomA": {"value": public_a}})
+        return r.json()
+
+    def _srp_proof(
+        self,
+        srp: CustomSRP,
+        init_data: dict,
+        password: str,
+        proof_key_prefix: str = "flowValues",
+    ) -> dict:
+        """The m1 and flow value proof every authenticator's prove step sends."""
+        if self._authenticator_session_id is None:
+            raise MitIDError("SRP requires an authenticator session to be established")
+        m1 = srp.srp_stage3(
+            init_data["srpSalt"]["value"],
+            init_data["randomB"]["value"],
+            password,
+            self._authenticator_session_id,
+        )
+        flow_value_proof = self._compute_flow_value_proof(srp.session_key_bytes, proof_key_prefix)
+        return {"m1": {"value": m1}, "flowValueProof": {"value": flow_value_proof}}
+
     def _compute_flow_value_proof(
         self, session_key: bytes, proof_key_prefix: str = "flowValues"
     ) -> str:
         """Create HMAC-SHA256 flow value proof using the SRP session key."""
-        required_fields = {
+        state = {
             "authenticator_session_id": self._authenticator_session_id,
             "authenticator_session_flow_key": self._authenticator_session_flow_key,
             "authenticator_eafe_hash": self._authenticator_eafe_hash,
@@ -624,35 +566,28 @@ class BrowserClient:
             "reference_text_body": self._reference_text_body,
             "service_provider_name": self._service_provider_name,
         }
-        missing = [k for k, v in required_fields.items() if v is None]
+        missing = [name for name, value in state.items() if value is None]
         if missing:
             raise MitIDError(f"Missing required auth state: {', '.join(missing)}")
+        session_id, flow_key, eafe_hash, broker_context, header, body, provider = cast(
+            tuple[str, ...], tuple(state.values())
+        )
 
         proof_key = hashlib.sha256(
             (proof_key_prefix + bytes_to_hex(session_key)).encode("utf-8")
         ).digest()
-
-        # All fields validated non-None by the missing check above
-        assert self._authenticator_session_id is not None
-        assert self._authenticator_session_flow_key is not None
-        assert self._authenticator_eafe_hash is not None
-        assert self._broker_security_context is not None
-        assert self._reference_text_header is not None
-        assert self._reference_text_body is not None
-        assert self._service_provider_name is not None
-
-        parts: list[str] = [
-            self._authenticator_session_id,
-            self._authenticator_session_flow_key,
-            self._client_hash,
-            self._authenticator_eafe_hash,
-            hashlib.sha256(self._broker_security_context.encode("utf-8")).hexdigest(),
-            base64.b64encode(self._reference_text_header.encode("utf-8")).decode("ascii"),
-            base64.b64encode(self._reference_text_body.encode("utf-8")).decode("ascii"),
-            base64.b64encode(self._service_provider_name.encode("utf-8")).decode("ascii"),
-        ]
-        payload = ",".join(parts).encode()
-
+        payload = ",".join(
+            [
+                session_id,
+                flow_key,
+                self._client_hash,
+                eafe_hash,
+                hashlib.sha256(broker_context.encode("utf-8")).hexdigest(),
+                _b64(header),
+                _b64(body),
+                _b64(provider),
+            ]
+        ).encode()
         return hmac.new(proof_key, payload, hashlib.sha256).hexdigest()
 
     def _record_combination_ids(self, combinations: list[dict]) -> None:
@@ -702,18 +637,11 @@ class BrowserClient:
 
         combination_id = self._combination_id_for(authenticator_type)
 
-        r = await self._post(
-            self._base_url(version=2) + "/next",
-            json={"combinationId": combination_id},
+        data = await self._next(
+            f"Failed to select authenticator for user ({self._user_id})", combination_id
         )
-        if not r.is_success:
-            raise MitIDError(
-                f"Failed to select authenticator for user ({self._user_id}): HTTP {r.status_code}"
-            )
-
-        data = r.json()
         _check_authenticator_errors(data)
-        self._set_authenticator_state(_extract_next_authenticator(data))
+        self._set_authenticator(data)
 
         if self._authenticator_type != authenticator_type:
             raise MitIDError(
