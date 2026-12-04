@@ -391,6 +391,42 @@ Every `OAuthError` from refresh has a message containing "Token refresh failed".
 (`MitIDAuthError`) from a connection problem (`NetworkError`) by class, and asks the user to
 log in again only for the first.
 
+### Refresh without a login client
+
+Added 2026-12-04 for issue #291. Callers that only refresh (hass-aula, the CLI's automatic
+retry in `auth_flow.py`) should not need a `MitIDAuthClient`. A module-level function in
+`mitid_client.py` makes the refresh request:
+
+```text
+async refresh_tokens(refresh_token: str, httpx_client: httpx.AsyncClient | None = None) -> dict
+```
+
+- It sends the request and follows the table above, except that there are no client tokens to
+  set. It returns the new token dict.
+- Only `MitIDAuthError` subclasses leave it, as for `refresh_access_token`.
+- With `httpx_client`, it uses that client for the one request, with `follow_redirects=False`
+  on the request, and does not close it. Without one, it makes its own through
+  `httpx.AsyncClient(...)` (redirects off, a 30 second timeout, the Aula user agent), as the
+  constructor does, and closes it afterwards.
+- `MitIDAuthClient.refresh_access_token` calls it with the client's own `httpx.AsyncClient`
+  and sets the client's tokens from the result. Its behaviour does not change.
+- It is exported from `aula.auth` and from `aula`.
+- `MitIDAuthClient(mitid_username="")` keeps working, because released hass-aula versions use
+  it to refresh.
+
+`auth_flow._refresh_token_via_oidc` calls `refresh_tokens` instead of making its own request,
+and maps its errors to the ones it raises today:
+
+| From `refresh_tokens` | `_refresh_token_via_oidc` |
+|---|---|
+| `TokenServerUnavailableError` | `AulaServerError` with the status code |
+| `RateLimitedError` | `AulaRateLimitError` with status code 429 |
+| `NetworkError` (other) | `AulaConnectionError` |
+| `OAuthError` | `AulaLoginRequiredError` |
+
+Before, a `2xx` answer without a usable body returned `None`; now it raises
+`AulaLoginRequiredError` like other refusals. `auth_flow.py` keeps no request code of its own.
+
 ## Public interface to keep
 
 `aula.auth.mitid_client.MitIDAuthClient`. Its callers are `src/aula/auth_flow.py`, the tests
@@ -507,6 +543,10 @@ an authorization code or raises. At least:
     cancellation is not wrapped.
 18. A redirect from `authorize.php` to a look-alike host raises `OAuthError`.
 19. `nemlogin.py` imports nothing Aula-specific (`aula.const`, `mitid_client`).
+20. `refresh_tokens`: the error table, rotation and a timeout, with and without a caller's
+    client; a caller's client is not closed; `refresh_access_token` sets the client's tokens
+    from it; `_refresh_token_via_oidc` maps each error as in its table and makes no request
+    of its own.
 
 Put the tests for point 15 in `tests/test_diagnostic_redaction.py`, which lost two tests on
 the same subject in the removal commit. Leave the rest of that file as it is.
