@@ -26,8 +26,8 @@ from .auth.exceptions import (
     SecurityCheckError,
     TokenServerUnavailableError,
 )
-from .auth.mitid_client import MitIDAuthClient
-from .const import AUTH_BASE_URL, CSRF_TOKEN_COOKIE, OAUTH_CLIENT_ID, OAUTH_TOKEN_PATH
+from .auth.mitid_client import MitIDAuthClient, refresh_tokens
+from .const import CSRF_TOKEN_COOKIE
 from .http import (
     AulaAuthenticationError,
     AulaConnectionError,
@@ -49,65 +49,28 @@ _LOGGER = credential_logger(__name__)
 _TOKEN_EXPIRY_BUFFER_SECS = 60
 
 
-async def _refresh_token_via_oidc(refresh_token: str) -> dict[str, Any] | None:
-    """Refresh an access token using the OIDC token endpoint.
+async def _refresh_token_via_oidc(refresh_token: str) -> dict[str, Any]:
+    """Refresh an access token through :func:`refresh_tokens`, raising Aula HTTP errors.
 
-    Standalone helper that doesn't require MitIDAuthClient. Used as the
-    ``on_token_refresh`` callback for AulaApiClient's automatic 401 retry.
-
-    Returns:
-        Updated token dict with new access_token, or None if refresh fails.
+    Used as the ``on_token_refresh`` callback for AulaApiClient's automatic 401 retry.
 
     Raises:
-        AulaLoginRequiredError: If the token server rejects the refresh token.
+        AulaLoginRequiredError: If the token server refuses the refresh token.
         AulaRateLimitError: If the token server answers 429 Too Many Requests.
         AulaConnectionError: If the token server cannot be reached.
         AulaServerError: If the token server times out (408), answers with a 5xx or
             redirects, as it does during Aula maintenance.
     """
-    token_url = f"{AUTH_BASE_URL}{OAUTH_TOKEN_PATH}"
     try:
-        async with httpx.AsyncClient(follow_redirects=False) as client:
-            response = await client.post(
-                token_url,
-                data={
-                    "grant_type": "refresh_token",
-                    "client_id": OAUTH_CLIENT_ID,
-                    "refresh_token": refresh_token,
-                },
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
-            if response.is_server_error or response.is_redirect or response.status_code == 408:
-                raise AulaServerError(
-                    f"Token server unavailable: HTTP {response.status_code}",
-                    response.status_code,
-                )
-            if response.status_code == 429:
-                raise AulaRateLimitError(
-                    "Token server is rate limiting refresh requests", response.status_code
-                )
-            if response.is_client_error:
-                raise AulaLoginRequiredError(
-                    f"Token server rejected the refresh token: HTTP {response.status_code}",
-                    response.status_code,
-                )
-            if response.status_code != 200:
-                _LOGGER.warning("Token refresh failed: HTTP %d", response.status_code)
-                return None
-            data = response.json()
-            expires_in = data.get("expires_in")
-            if expires_in is not None:
-                data["expires_at"] = time.time() + int(expires_in)
-            return data
-    except AulaServerError, AulaRateLimitError, AulaLoginRequiredError:
-        raise
-    except httpx.TransportError as e:
-        raise AulaConnectionError(
-            f"Could not reach the token server: {str(e) or type(e).__name__}"
-        ) from e
-    except Exception as e:
-        _LOGGER.warning("Token refresh request failed: %s", e)
-        return None
+        return await refresh_tokens(refresh_token)
+    except TokenServerUnavailableError as e:
+        raise AulaServerError(str(e), e.status_code) from e
+    except RateLimitedError as e:
+        raise AulaRateLimitError(str(e), 429) from e
+    except NetworkError as e:
+        raise AulaConnectionError(str(e)) from e
+    except OAuthError as e:
+        raise AulaLoginRequiredError(str(e), 401) from e
 
 
 async def _rotated_elsewhere(token_storage: TokenStorage, held_refresh_token: str) -> bool:
@@ -188,8 +151,6 @@ async def create_client(
                         status_code=rejected.status_code
                     ) from rejected
                 raise
-            if not result or not result.get("access_token"):
-                return None
 
             current_tokens.update(result)
             token_data["tokens"] = current_tokens

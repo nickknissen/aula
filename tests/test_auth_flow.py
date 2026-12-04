@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from aula.auth.exceptions import OAuthError
+from aula.auth.exceptions import (
+    NetworkError,
+    OAuthError,
+    RateLimitedError,
+    TokenServerUnavailableError,
+)
 from aula.auth_flow import (
     _refresh_token_via_oidc,
     authenticate,
@@ -79,10 +84,10 @@ def _mock_auth_client_factory():
 
 
 def _token_server(handler):
-    """Route the refresh helper's own httpx client to ``handler``."""
+    """Route the httpx client that refresh_tokens makes for itself to ``handler``."""
     real_async_client = httpx.AsyncClient
     return patch(
-        "aula.auth_flow.httpx.AsyncClient",
+        "aula.auth.mitid_client.httpx.AsyncClient",
         lambda **kwargs: real_async_client(transport=httpx.MockTransport(handler), **kwargs),
     )
 
@@ -350,7 +355,55 @@ class TestRefreshTokenViaOidc:
             pytest.raises(AulaLoginRequiredError) as raised,
         ):
             await _refresh_token_via_oidc("refresh-1")
-        assert raised.value.status_code == 400
+        assert raised.value.status_code == 401
+        assert "Token refresh failed: HTTP 400" in str(raised.value)
+        assert isinstance(raised.value.__cause__, OAuthError)
+
+    @pytest.mark.asyncio
+    async def test_answer_without_access_token_requires_login(self):
+        with (
+            _token_server(lambda request: httpx.Response(200, json={"token_type": "Bearer"})),
+            pytest.raises(AulaLoginRequiredError),
+        ):
+            await _refresh_token_via_oidc("refresh-1")
+
+    @pytest.mark.asyncio
+    async def test_returns_the_tokens_from_refresh_tokens(self):
+        new_tokens = {"access_token": "access-2", "refresh_token": "refresh-2"}
+        with patch("aula.auth_flow.refresh_tokens", AsyncMock(return_value=new_tokens)) as refresh:
+            assert await _refresh_token_via_oidc("refresh-1") is new_tokens
+        refresh.assert_awaited_once_with("refresh-1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("raised_by_refresh_tokens", "raised", "status_code"),
+        [
+            (TokenServerUnavailableError(503), AulaServerError, 503),
+            (TokenServerUnavailableError(302), AulaServerError, 302),
+            (RateLimitedError("slow down"), AulaRateLimitError, 429),
+            (NetworkError("Could not reach the token server: ReadTimeout"), AulaConnectionError, 0),
+            (OAuthError("Token refresh failed: HTTP 400"), AulaLoginRequiredError, 401),
+        ],
+        ids=["unavailable", "redirect", "rate-limited", "network", "refused"],
+    )
+    async def test_maps_refresh_tokens_errors_and_sends_nothing_itself(
+        self, raised_by_refresh_tokens, raised, status_code
+    ):
+        def no_client_of_its_own(**kwargs):
+            raise AssertionError("_refresh_token_via_oidc made an httpx client")
+
+        with (
+            patch("httpx.AsyncClient", no_client_of_its_own),
+            patch(
+                "aula.auth_flow.refresh_tokens",
+                AsyncMock(side_effect=raised_by_refresh_tokens),
+            ),
+            pytest.raises(raised) as caught,
+        ):
+            await _refresh_token_via_oidc("refresh-1")
+        assert type(caught.value) is raised
+        assert caught.value.status_code == status_code
+        assert caught.value.__cause__ is raised_by_refresh_tokens
 
     @pytest.mark.asyncio
     async def test_server_error_raises(self):
@@ -439,7 +492,7 @@ class TestRefreshTokenConflict:
 
         assert len(token_server_requests) == 1
         assert isinstance(raised.value.__cause__, AulaLoginRequiredError)
-        assert raised.value.__cause__.status_code == 400
+        assert "HTTP 400" in str(raised.value.__cause__)
         assert "refresh-" not in str(raised.value)
 
     @pytest.mark.asyncio
