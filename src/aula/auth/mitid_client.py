@@ -108,6 +108,56 @@ def _token_dict(response: httpx.Response, failure: str) -> dict[str, Any]:
     return payload
 
 
+async def refresh_tokens(
+    refresh_token: str, httpx_client: httpx.AsyncClient | None = None
+) -> dict[str, Any]:
+    """Swap a refresh token for new tokens at Aula's token server.
+
+    Uses ``httpx_client`` without closing it, or makes and closes its own.
+    Raises only ``MitIDAuthError`` subclasses: ``NetworkError`` (and its
+    subclasses) when the token server cannot answer, ``OAuthError`` when it
+    refuses the refresh token.
+    """
+    try:
+        if httpx_client is not None:
+            return await _request_refresh(httpx_client, refresh_token)
+        async with httpx.AsyncClient(
+            follow_redirects=False, timeout=30, headers={"User-Agent": USER_AGENT}
+        ) as own_client:
+            return await _request_refresh(own_client, refresh_token)
+    except MitIDAuthError:
+        raise
+    except httpx.TransportError as error:
+        raise NetworkError(f"Could not reach the token server: {type(error).__name__}") from error
+    except Exception as error:
+        raise OAuthError(f"Token refresh failed: unexpected {type(error).__name__}") from error
+
+
+async def _request_refresh(client: httpx.AsyncClient, refresh_token: str) -> dict[str, Any]:
+    _LOGGER.info("Refreshing the access token at %s", diagnostic_url(_TOKEN_URL))
+    response = await PageSession(client, USER_AGENT).post_form(
+        _TOKEN_URL,
+        {
+            "grant_type": "refresh_token",
+            "client_id": OAUTH_CLIENT_ID,
+            "refresh_token": refresh_token,
+        },
+        headers={"Accept": "application/json"},
+    )
+    status = response.status_code
+    if response.is_success:
+        tokens = _token_dict(response, "Token refresh failed")
+        if not tokens.get("refresh_token"):
+            tokens["refresh_token"] = refresh_token
+        return _with_expiry(tokens)
+    # Aula answers a redirect, a timeout or a 5xx while it is down for maintenance.
+    if status == 408 or response.is_server_error or 300 <= status < 400:
+        raise TokenServerUnavailableError(status)
+    if status == 429:
+        raise RateLimitedError("The token server is rate limiting refresh requests")
+    raise OAuthError(f"Token refresh failed: HTTP {status}")
+
+
 class _CallbackGuard:
     """Remembers what the caller's callbacks raised, so it can reach them unchanged."""
 
@@ -441,40 +491,7 @@ class MitIDAuthClient:
     async def refresh_access_token(self, refresh_token: str) -> dict[str, Any]:
         """Swap a refresh token for new tokens, which become this client's tokens.
 
-        Raises only ``MitIDAuthError`` subclasses: ``NetworkError`` (and its
-        subclasses) when the token server cannot answer, ``OAuthError`` when it
-        refuses the refresh token.
+        Raises the same errors as :func:`refresh_tokens`.
         """
-        try:
-            return await self._refresh(refresh_token)
-        except MitIDAuthError:
-            raise
-        except httpx.TransportError as error:
-            raise NetworkError(
-                f"Could not reach the token server: {type(error).__name__}"
-            ) from error
-        except Exception as error:
-            raise OAuthError(f"Token refresh failed: unexpected {type(error).__name__}") from error
-
-    async def _refresh(self, refresh_token: str) -> dict[str, Any]:
-        _LOGGER.info("Refreshing the access token at %s", diagnostic_url(_TOKEN_URL))
-        response = await self._post_token(
-            {
-                "grant_type": "refresh_token",
-                "client_id": OAUTH_CLIENT_ID,
-                "refresh_token": refresh_token,
-            }
-        )
-        status = response.status_code
-        if response.is_success:
-            tokens = _token_dict(response, "Token refresh failed")
-            if not tokens.get("refresh_token"):
-                tokens["refresh_token"] = refresh_token
-            self.tokens = _with_expiry(tokens)
-            return self.tokens
-        # Aula answers a redirect, a timeout or a 5xx while it is down for maintenance.
-        if status == 408 or response.is_server_error or 300 <= status < 400:
-            raise TokenServerUnavailableError(status)
-        if status == 429:
-            raise RateLimitedError("The token server is rate limiting refresh requests")
-        raise OAuthError(f"Token refresh failed: HTTP {status}")
+        self.tokens = await refresh_tokens(refresh_token, self._client)
+        return self.tokens

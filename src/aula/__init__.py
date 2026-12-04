@@ -8,6 +8,7 @@ except PackageNotFoundError:
     __version__ = "0.1.0"
 
 from .api_client import AulaApiClient
+from .auth import refresh_tokens
 from .auth_flow import authenticate, authenticate_and_create_client, create_client
 from .http import (
     AulaApiVersionError,
@@ -53,6 +54,7 @@ __all__ = [
     "authenticate",
     "authenticate_and_create_client",
     "create_client",
+    "refresh_tokens",
     "AulaApiVersionError",
     "AulaAuthenticationError",
     "AulaConnectionError",
