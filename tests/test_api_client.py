@@ -515,7 +515,7 @@ class TestGetMessagesForThread:
         assert len(messages) == 1
         assert messages[0].id == "m1"
         query = http.calls(THREAD_MESSAGES)[0].query
-        assert (query["threadId"], query["page"], query["limit"]) == ("t1", "0", "5")
+        assert (query["threadId"], query["page"]) == ("t1", "0")
 
     @pytest.mark.asyncio
     async def test_non_message_type_skipped(self, client, http):
@@ -3122,7 +3122,8 @@ class TestGetImportantDates:
         assert len(result) == 1
         assert result[0]["title"] == "School holiday"
         query = http.calls(IMPORTANT_DATES)[0].query
-        assert (query["limit"], query["includeToday"]) == ("10", "true")
+        assert query["limit"] == "10"
+        assert datetime.fromisoformat(query["startDateTime"]).utcoffset() is not None
 
     @pytest.mark.asyncio
     async def test_empty_data(self, client, http):
@@ -3347,7 +3348,7 @@ class TestGetComments:
         assert len(result) == 1
         assert result[0].id == 1
         query = http.calls(COMMENTS)[0].query
-        assert (query["ParentType"], query["ParentId"], query["Limit"]) == ("post", "1", "100")
+        assert (query["parentType"], query["parentId"], query["limit"]) == ("post", "1", "100")
 
     @pytest.mark.asyncio
     async def test_empty_data(self, client, http):
@@ -3435,7 +3436,7 @@ class TestGetMessageFolders:
         assert len(result) == 2
         assert result[0].id == 1
         assert result[0].name == "Inbox"
-        assert http.calls(FOLDERS)[0].query["IncludeDeletedFolders"] == "false"
+        assert http.calls(FOLDERS)[0].query["includeDeletedFolders"] == "false"
 
     @pytest.mark.asyncio
     async def test_empty_data(self, client, http):
@@ -3489,7 +3490,7 @@ class TestGetThreadsInBundle:
         assert len(result) == 1
         assert result[0].thread_id == "t1"
         assert result[0].subject == "Hello"
-        assert http.calls(THREADS_IN_BUNDLE)[0].query["BundleId"] == "42"
+        assert http.calls(THREADS_IN_BUNDLE)[0].query["bundleId"] == "42"
 
     @pytest.mark.asyncio
     async def test_empty_data(self, client, http):
@@ -3516,7 +3517,7 @@ class TestGetMessageInfo:
         assert result is not None
         assert result["messageId"] == "m1"
         query = http.calls(MESSAGE_INFO)[0].query
-        assert (query["ThreadId"], query["MessageId"]) == ("t1", "m1")
+        assert (query["threadId"], query["messageId"]) == ("t1", "m1")
 
 
 # ── Section 6: Search ─────────────────────────────────────────────
@@ -3537,7 +3538,7 @@ class TestFindRecipients:
         result = await client.find_recipients("Værge")
         assert len(result) == 1
         assert result[0]["name"] == "Værge Et"
-        assert http.calls(FIND_RECIPIENTS)[0].query["Text"] == "Værge"
+        assert http.calls(FIND_RECIPIENTS)[0].query["text"] == "Værge"
 
     @pytest.mark.asyncio
     async def test_empty_results(self, client, http):
@@ -3583,7 +3584,7 @@ class TestSearch:
         result = await client.search("Math")
         assert isinstance(result, dict)
         assert len(result["results"]) == 1
-        assert http.calls(FIND_GENERIC)[0].query["Text"] == "Math"
+        assert http.calls(FIND_GENERIC)[0].query["text"] == "Math"
 
     @pytest.mark.asyncio
     async def test_empty_results(self, client, http):
@@ -3596,7 +3597,7 @@ class TestSearch:
         http.aula(FIND_GENERIC, ok({"results": [{"title": "Post 1"}], "totalCount": 1}))
         result = await client.search("test", doc_type="post")
         assert len(result["results"]) == 1
-        assert http.calls(FIND_GENERIC)[0].query["DocType"] == "post"
+        assert http.calls(FIND_GENERIC)[0].query["docType"] == "post"
 
 
 # ── Section 7: Contacts ───────────────────────────────────────────
@@ -4834,3 +4835,114 @@ class TestCsrfHeader:
         await client.get_presence_states()
 
         assert CSRF_TOKEN_HEADER not in http.calls(STATES)[0].headers
+
+
+OFFICIAL_QUERY_NAMES = [
+    (
+        IMPORTANT_DATES,
+        lambda c: c.get_important_dates(),
+        {"limit", "startDateTime"},
+    ),
+    (
+        BIRTHDAYS,
+        lambda c: c.get_birthday_events(["G90001"], "2026-01-01", "2026-01-02"),
+        {"instCodes[]", "start", "end"},
+    ),
+    (
+        EVENT_TYPES,
+        lambda c: c.get_event_types(["G90001"]),
+        {"filterInstitutionCodes[]"},
+    ),
+    (
+        DAILY_AGGREGATED,
+        lambda c: c.get_daily_aggregated_events([1000001], "2026-01-01", "2026-01-02"),
+        {"instProfileIds[]", "start", "end"},
+    ),
+    (
+        INSTITUTION_EVENTS,
+        lambda c: c.get_events_for_institutions(["G90001"], "2026-01-01", "2026-01-02"),
+        {"instCodes[]", "start", "end"},
+    ),
+    (
+        GROUP_EVENT_COUNT,
+        lambda c: c.get_daily_event_count_for_group(1000001, "2026-01-01", "2026-01-02"),
+        {"groupId", "start", "end"},
+    ),
+    (
+        COMMENTS,
+        lambda c: c.get_comments("post", 1000001),
+        {"parentType", "parentId", "limit"},
+    ),
+    (
+        FOLDERS,
+        lambda c: c.get_message_folders(),
+        {"includeDeletedFolders"},
+    ),
+    (
+        COMMON_INBOXES,
+        lambda c: c.get_common_inboxes([1000001]),
+        {"institutionProfileIds[]"},
+    ),
+    (
+        THREADS_IN_BUNDLE,
+        lambda c: c.get_threads_in_bundle(1000001),
+        {"bundleId"},
+    ),
+    (
+        MESSAGE_INFO,
+        lambda c: c.get_message_info("t1", "m1"),
+        {"threadId", "messageId"},
+    ),
+    (
+        THREAD_MESSAGES,
+        lambda c: c.get_messages_for_thread("t1"),
+        {"threadId", "page"},
+    ),
+    (
+        FIND_RECIPIENTS,
+        lambda c: c.find_recipients("Værge", doc_types="Profile", portal_roles=["guardian"]),
+        {"text", "limit", "typeAhead", "docTypes", "portalRoles"},
+    ),
+    (
+        FIND_PROFILES_AND_GROUPS,
+        lambda c: c.find_profiles_and_groups("Værge"),
+        {"text", "limit", "typeahead"},
+    ),
+    (
+        FIND_GENERIC,
+        lambda c: c.search("Math", doc_type="post"),
+        {"text", "limit", "offset", "docTypeCount", "docType"},
+    ),
+]
+
+
+class TestQueryNamesMatchAulasOwnClients:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "call", "names"), OFFICIAL_QUERY_NAMES)
+    async def test_the_query_uses_the_names_aulas_app_and_web_portal_send(
+        self, method, call, names
+    ):
+        object_answers = {
+            THREAD_MESSAGES: {"messages": []},
+            FIND_RECIPIENTS: {"results": []},
+            MESSAGE_INFO: {"id": "m1"},
+            FIND_PROFILES_AND_GROUPS: {},
+            FIND_GENERIC: {},
+        }
+        http = FakeHttpClient()
+        http.aula(method, ok(object_answers.get(method, [])))
+
+        await call(AulaApiClient(http))
+
+        assert set(http.calls(method)[0].query) - {"method"} == names
+
+    @pytest.mark.asyncio
+    async def test_important_dates_start_from_the_given_time_with_its_offset(self):
+        http = FakeHttpClient()
+        http.aula(IMPORTANT_DATES, ok([]))
+        start = datetime(2026, 12, 7, 9, 30, tzinfo=timezone(timedelta(hours=1)))
+
+        await AulaApiClient(http).get_important_dates(limit=5, start=start)
+
+        query = http.calls(IMPORTANT_DATES)[0].query
+        assert (query["limit"], query["startDateTime"]) == ("5", "2026-12-07T09:30:00+01:00")

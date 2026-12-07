@@ -310,7 +310,7 @@ def _one_year_after(day: date) -> date:
 
 # Message types Aula's web client accepts as the target of a read marker.
 _MARKABLE_MESSAGE_TYPES = ("Message", "MessageEdited", "MessageDeleted", "AutoReply")
-# Upper bound on pages of 20 read while looking for a message in one thread.
+# Upper bound on pages read while looking for a message in one thread.
 _MAX_THREAD_PAGES = 50
 
 
@@ -1337,7 +1337,7 @@ class AulaApiClient:
         """Fetches the latest messages for a specific thread."""
         resp = await self._aula_call(
             "messaging.getMessagesForThread",
-            params={"threadId": thread_id, "page": 0, "limit": limit},
+            params={"threadId": thread_id, "page": 0},
         )
         messages = []
         skipped = _SkippedRecords("message")
@@ -1357,11 +1357,11 @@ class AulaApiClient:
         skipped.raise_if_none_parsed(messages, resp.status_code)
         return messages
 
-    async def _thread_messages(self, thread_id: str, page: int, limit: int) -> dict[str, Any]:
+    async def _thread_messages(self, thread_id: str, page: int) -> dict[str, Any]:
         """One page of a thread's messages, as Aula's ``data`` object."""
         return await self._aula_data(
             "messaging.getMessagesForThread",
-            params={"threadId": thread_id, "page": page, "limit": limit},
+            params={"threadId": thread_id, "page": page},
         )
 
     async def mark_thread_read(self, thread_id: str) -> bool:
@@ -1377,7 +1377,7 @@ class AulaApiClient:
         as it was when the thread was read, and that thread may still show as unread.
 
         A thread can begin with events (recipients added or removed) that are not
-        messages, so pages of 20 are read until a message turns up, at most
+        messages, so pages are read until a message turns up, at most
         ``_MAX_THREAD_PAGES`` of them.
 
         Only threads in the guardian's own mailbox are handled. Common inboxes and OTP
@@ -1401,7 +1401,7 @@ class AulaApiClient:
         newest: dict[str, Any] | None = None
         more = False
         for page in range(_MAX_THREAD_PAGES):
-            data = await self._thread_messages(thread_id, page, 20)
+            data = await self._thread_messages(thread_id, page)
             owner = data.get("mailBoxOwner")
             if not isinstance(owner, dict) or owner.get("mailBoxOwnerType") != "institutionProfile":
                 raise ValueError(
@@ -1615,11 +1615,14 @@ class AulaApiClient:
 
         return await self._aula_data("calendar.getEventById", params=params) or None
 
-    async def get_important_dates(self, limit: int = 10, include_today: bool = True) -> list[dict]:
-        """Fetch upcoming important dates."""
+    async def get_important_dates(
+        self, limit: int = 10, start: datetime | None = None
+    ) -> list[dict]:
+        """Fetch the important dates from ``start`` on, now by default."""
+        start = start or datetime.now(ZoneInfo("Europe/Copenhagen"))
         return await self._aula_list(
             "calendar.getImportantDates",
-            params={"limit": limit, "includeToday": include_today},
+            params={"limit": limit, "startDateTime": start.isoformat(timespec="seconds")},
         )
 
     async def get_birthday_events(
@@ -1628,7 +1631,7 @@ class AulaApiClient:
         """Fetch birthday events for institutions."""
         return await self._aula_list(
             "calendar.getBirthdayEventsForInstitutions",
-            params={"InstCodes[]": institution_codes, "Start": start, "End": end},
+            params={"instCodes[]": institution_codes, "start": start, "end": end},
         )
 
     async def get_birthday_events_for_group(
@@ -1642,9 +1645,9 @@ class AulaApiClient:
 
     async def get_event_types(self, institution_codes: list[str] | None = None) -> list[dict]:
         """Fetch event types."""
-        params: dict[str, Any] = {"Type": "all"}
+        params: dict[str, Any] = {}
         if institution_codes:
-            params["FilterInstitutionCodes[]"] = institution_codes
+            params["filterInstitutionCodes[]"] = institution_codes
 
         return await self._aula_list("calendar.getEventTypes", params=params)
 
@@ -1654,7 +1657,7 @@ class AulaApiClient:
         """Fetch daily aggregated events."""
         return await self._aula_list(
             "calendar.getDailyAggregatedEvents",
-            params={"InstProfileIds[]": institution_profile_ids, "Start": start, "End": end},
+            params={"instProfileIds[]": institution_profile_ids, "start": start, "end": end},
         )
 
     async def get_events_for_institutions(
@@ -1663,7 +1666,7 @@ class AulaApiClient:
         """Fetch events for institutions."""
         return await self._aula_list(
             "calendar.getEventsForInstitutions",
-            params={"Start": start, "End": end, "InstCodes[]": institution_codes},
+            params={"start": start, "end": end, "instCodes[]": institution_codes},
         )
 
     async def get_daily_event_count_for_group(
@@ -1672,7 +1675,7 @@ class AulaApiClient:
         """Fetch event count per day for a group."""
         return await self._aula_list(
             "calendar.getDailyEventCountForGroup",
-            params={"GroupId": group_id, "Start": start, "End": end},
+            params={"groupId": group_id, "start": start, "end": end},
         )
 
     async def get_events_by_group(self, group_id: int, start: str, end: str) -> list[dict]:
@@ -1829,7 +1832,7 @@ class AulaApiClient:
             "comments.getComments",
             Comment.from_dict,
             "comment",
-            params={"ParentType": parent_type, "ParentId": parent_id, "Limit": limit},
+            params={"parentType": parent_type, "parentId": parent_id, "limit": limit},
         )
 
     async def get_mu_tasks(
@@ -2198,7 +2201,7 @@ class AulaApiClient:
     async def get_message_folders(self, include_deleted: bool = False) -> list[MessageFolder]:
         """Fetch message folders."""
         resp = await self._aula_call(
-            "messaging.getFolders", params={"IncludeDeletedFolders": include_deleted}
+            "messaging.getFolders", params={"includeDeletedFolders": include_deleted}
         )
         raw = _response_data_list(resp)
         folders: list[MessageFolder] = []
@@ -2220,7 +2223,7 @@ class AulaApiClient:
         """Fetch common inboxes."""
         params: dict[str, Any] = {}
         if institution_profile_ids:
-            params["InstitutionProfileIds[]"] = institution_profile_ids
+            params["institutionProfileIds[]"] = institution_profile_ids
         return await self._aula_list("messaging.getCommonInboxes", params=params)
 
     async def get_threads_in_bundle(self, bundle_id: int) -> list[MessageThread]:
@@ -2229,7 +2232,7 @@ class AulaApiClient:
             "messaging.getThreadsInBundle",
             MessageThread.from_dict,
             "bundle thread",
-            params={"BundleId": bundle_id},
+            params={"bundleId": bundle_id},
         )
 
     async def get_message_info(self, thread_id: str, message_id: str) -> dict | None:
@@ -2237,7 +2240,7 @@ class AulaApiClient:
         return (
             await self._aula_data(
                 "messaging.getMessageInfoLight",
-                params={"ThreadId": thread_id, "MessageId": message_id},
+                params={"threadId": thread_id, "messageId": message_id},
             )
             or None
         )
@@ -2251,14 +2254,14 @@ class AulaApiClient:
     ) -> list[dict]:
         """Find message recipients."""
         params: dict[str, Any] = {
-            "Text": text,
-            "Limit": limit,
-            "TypeAhead": "true",
+            "text": text,
+            "limit": limit,
+            "typeAhead": "true",
         }
         if doc_types:
-            params["DocTypes"] = doc_types
+            params["docTypes"] = doc_types
         if portal_roles:
-            params["PortalRoles"] = portal_roles
+            params["portalRoles"] = portal_roles
         resp = await self._aula_call("search.findRecipients", params=params)
         return _as_list(
             _response_data_object(resp).get("results"), "data.results", resp.status_code
@@ -2268,7 +2271,7 @@ class AulaApiClient:
         """Find profiles and groups."""
         return await self._aula_data(
             "search.findProfilesAndGroups",
-            params={"Text": text, "Limit": limit, "Typeahead": "true"},
+            params={"text": text, "limit": limit, "typeahead": "true"},
         )
 
     async def search(
@@ -2276,13 +2279,13 @@ class AulaApiClient:
     ) -> dict:
         """Global search."""
         params: dict[str, Any] = {
-            "Text": text,
-            "Limit": limit,
-            "Offset": offset,
-            "DocTypeCount": "true",
+            "text": text,
+            "limit": limit,
+            "offset": offset,
+            "docTypeCount": "true",
         }
         if doc_type:
-            params["DocType"] = doc_type
+            params["docType"] = doc_type
         return await self._aula_data("search.findGeneric", params=params)
 
     async def get_contact_list(
