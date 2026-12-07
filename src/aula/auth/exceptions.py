@@ -67,3 +67,9 @@ class SecurityCheckError(SAMLError):
     """Exception raised when STIL's bot-defence gate blocks the login."""
 
     pass
+
+
+class PrivateOrganisationError(SAMLError):
+    """UniLogin refused the MitID because it is tied to a private organisation."""
+
+    pass

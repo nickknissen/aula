@@ -10,6 +10,7 @@ import pytest
 from aula.auth.exceptions import (
     NetworkError,
     OAuthError,
+    PrivateOrganisationError,
     RateLimitedError,
     TokenServerUnavailableError,
 )
@@ -971,6 +972,22 @@ class TestAuthenticate:
             pytest.raises(RuntimeError, match="MitID authentication failed"),
         ):
             await authenticate("user", token_storage)
+
+    @pytest.mark.asyncio
+    async def test_private_organisation_refusal_is_the_runtime_errors_cause(
+        self, token_storage, mock_auth_client
+    ):
+        refusal = PrivateOrganisationError("tied to a private organisation")
+        token_storage.load.return_value = None
+        mock_auth_client.authenticate = AsyncMock(side_effect=refusal)
+
+        with (
+            patch("aula.auth_flow.MitIDAuthClient", return_value=mock_auth_client),
+            pytest.raises(RuntimeError) as raised,
+        ):
+            await authenticate("user", token_storage)
+
+        assert raised.value.__cause__ is refusal
 
     # -- No access_token after auth → RuntimeError --
 

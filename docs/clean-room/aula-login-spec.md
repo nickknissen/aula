@@ -317,7 +317,8 @@ Post the form's fields, with the change above. Answers:
 **Private organisation.** When the user's identity is tied to a private organisation, the
 `post-broker-login` page shows no form, but an error in an element with class
 `kc-feedback-text` ("Du er tilknyttet en privat organisation. ..."). Do not post anything.
-Raise `SAMLError` with a message that says "private organisation" and quotes that text.
+Raise `PrivateOrganisationError`, as described under
+[MitID for private organisation](#mitid-for-private-organisation).
 
 ### 10. SAML to Aula
 
@@ -427,6 +428,51 @@ and maps its errors to the ones it raises today:
 Before, a `2xx` answer without a usable body returned `None`; now it raises
 `AulaLoginRequiredError` like other refusals. `auth_flow.py` keeps no request code of its own.
 
+### MitID for private organisation
+
+Added 2026-12-07 for PR #300 and its follow-up.
+
+UniLogin refuses a MitID that is tied to a private organisation when it comes in through
+`nemlogin3`: step 9 shows the refusal page described there. UniLogin wants these users to log in
+through "MitID for privat organisation", which it lists under "Lokalt login" and which is the
+identity provider `nemlogin3_privat`.
+
+**Already in the client (PR #300).** These facts describe what the client does today, so the
+implementer keeps it working:
+
+- The constructor takes `private_organisation: bool = False`. When it is `True`, step 3 posts
+  `selectedIdp=nemlogin3_privat` instead of `selectedIdp=nemlogin3`. The addresses in steps 3
+  and 8 then have `nemlogin3_privat` in place of `nemlogin3` (`.../broker/nemlogin3_privat/login`
+  and `.../broker/nemlogin3_privat/endpoint`). The other steps are the same.
+- `aula.auth_flow.authenticate` and `aula.auth_flow.authenticate_and_create_client` take the
+  same keyword argument, default `False`, and pass it on to the constructor.
+- In step 9, after the role is chosen, a login through `nemlogin3_privat` can answer `200` with
+  a page that says the user is logged in. Its `POST` form has no `confirmed` input, only a
+  submit button with id `confirmation-button` ("Næste"). Post that form's inputs the way the
+  confirmation page's are posted, without the button, and follow the answer as for the
+  confirmation page. Do not add a `confirmed` field when the form has none.
+
+**Change: a typed error for the refusal.** Callers need to tell this refusal apart from other
+failures without reading the message, so that they can offer the private login. Today it is a
+plain `SAMLError` whose message names the Python argument `private_organisation=True`, which
+means nothing to a user of the CLI or of hass-aula.
+
+- Add `PrivateOrganisationError` to `aula.auth.exceptions`, a subclass of `SAMLError`, next to
+  `SecurityCheckError`. Its docstring says that UniLogin refused the MitID because it is tied
+  to a private organisation.
+- Step 9 raises it for the refusal, in place of the plain `SAMLError`. As before, nothing is
+  posted.
+- Its message says that the MitID is tied to a private organisation, that the login has to go
+  through "MitID for private organisation", and quotes the text in `kc-feedback-text`. It names
+  no Python argument and no CLI option, because both library and CLI users read it.
+- It is raised the same way with `private_organisation=True`. That can only happen if UniLogin
+  refuses the private login too, and the caller should see that.
+- Export it from `aula.auth` as well (`from aula.auth import PrivateOrganisationError`).
+- `aula.auth_flow.authenticate` does not change: it wraps the error in a `RuntimeError` like
+  every other `MitIDAuthError`, with the `PrivateOrganisationError` as `__cause__`. hass-aula
+  already reads `TokenInvalidError` and `PasswordInvalidError` from `__cause__`, and will read
+  this one the same way.
+
 ## Public interface to keep
 
 `aula.auth.mitid_client.MitIDAuthClient`. Its callers are `src/aula/auth_flow.py`, the tests
@@ -457,6 +503,7 @@ Constructor, all keyword arguments allowed:
 | `on_token_digits` | `Callable[[], Awaitable[str]] \| None` | `None` |
 | `on_password` | `Callable[[], Awaitable[str]] \| None` | `None` |
 | `on_otp_code` | `Callable[[str], None] \| None` | `None` |
+| `private_organisation` | `bool` | `False`; see [MitID for private organisation](#mitid-for-private-organisation) |
 
 Members:
 
@@ -474,7 +521,8 @@ Members:
 
 Errors, all from `aula.auth.exceptions` (keep the classes and their hierarchy as they are):
 `MitIDAuthError` is the base; under it `MitIDError`, `NetworkError`, `SAMLError` and
-`OAuthError`; `SecurityCheckError` is a `SAMLError`; `TokenServerUnavailableError` and
+`OAuthError`; `SecurityCheckError` and `PrivateOrganisationError` are `SAMLError`s;
+`TokenServerUnavailableError` and
 `RateLimitedError` are `NetworkError`s.
 
 - `authenticate()` raises a `MitIDAuthError` subclass for every failure. A `MitIDAuthError`
@@ -523,8 +571,10 @@ an authorization code or raises. At least:
 5. Several roles: `selected-aktoer=KONTAKT` posted.
 6. A form without `selected-aktoer` posted unchanged.
 7. The confirmation page posted with `confirmed=true`.
-8. A refused post-broker-login quotes the page; private organisation raises with its text and
-   posts nothing.
+8. A refused post-broker-login quotes the page; private organisation raises
+   `PrivateOrganisationError` with its text, names neither `private_organisation=True` nor a CLI
+   option, and posts nothing. Through `aula.auth_flow.authenticate` it arrives as a
+   `RuntimeError` whose `__cause__` is the `PrivateOrganisationError`.
 9. State missing, empty or wrong, and code missing: no token request is made.
 10. The token request carries the code verifier.
 11. Token method checks: digits, password, authenticator not offered.
@@ -570,6 +620,7 @@ Sources of the facts above:
 | Public interface | `auth_flow.py`, the tests that call `MitIDAuthClient`, and hass-aula's use of it; `timeout=30`, `is_authenticated`, `mitid_client` and the `{"success": True, ...}` return shape appear in none of those and were taken from the current `mitid_client.py`'s signature |
 | Step 9 empty body | the same capture |
 | Errors passing unwrapped, empty username, refresh message | hass-aula's code and `tests/auth/test_refresh_tokens.py` |
+| MitID for private organisation (`nemlogin3_privat`, the page with only a Next button) | PR #300 (2026-12-07), tested by its author with a real MitID that is tied to a private organisation |
 
 The spec writer had read parts of the GPL client earlier on 2026-12-02 (while comparing it with
 this library), and parts of the current `mitid_client.py` (its public interface, refresh, and
