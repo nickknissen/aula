@@ -182,6 +182,8 @@ aula --token-file ./tokens.json --identity 2 --output json login --force
 
 `--token-file` (or `AULA_TOKEN_FILE`) sets where the session is saved, for every command including `logout`. `--identity` (or `AULA_MITID_IDENTITY`) picks one of several MitID identities without asking, 1 being the first. A number beyond the last identity is an error. If MitID offers only one identity, the login goes ahead with a warning. `login --force` logs in through MitID even when the saved session still works. A saved session is reused as it is, so add `--force` to switch identity. The JSON output names the identity only when there was one to choose.
 
+If UniLogin refuses your MitID because it is tied to a private organisation, add `--private-organisation` (or set `AULA_MITID_PRIVATE_ORGANISATION=1`). The login then goes through "MitID for privat organisation".
+
 For the kodeviser method you can skip the prompts:
 
 ```bash
@@ -392,6 +394,7 @@ downloaded beside them because its identity cannot be established from its name.
 | `--token-code` | 6 digits from your MitID kodeviser (or `AULA_MITID_TOKEN_CODE` env var) |
 | `--token-file` | Where the session is saved (or `AULA_TOKEN_FILE` env var), default `~/.config/aula/tokens.json` |
 | `--identity` | Which MitID identity to use when there are several, 1 being the first (or `AULA_MITID_IDENTITY` env var) |
+| `--private-organisation` | Log in through MitID for private organisation (or `AULA_MITID_PRIVATE_ORGANISATION` env var) |
 | `-v` / `-vv` / `-vvv` | Increase verbosity (warning / info / debug) |
 | `--version` | Print the installed version and the Python it runs on |
 

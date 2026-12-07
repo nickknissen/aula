@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from aula import __version__, cli
 from aula.api_client import AulaApiClient
+from aula.auth import PrivateOrganisationError
 from aula.cli._app import _password_provider, _print_otp_code, _token_digits_provider
 from aula.cli._helpers import (
     _WIDGET_ID_CACHE,
@@ -500,10 +501,12 @@ class TestLogout:
 class FakeMitID:
     """Stands in for ``aula.auth_flow.authenticate``, the MitID boundary."""
 
-    def __init__(self, identities: list[str] | None = None):
+    def __init__(self, identities: list[str] | None = None, private_organisation: bool = False):
+        self.tied_to_private_organisation = private_organisation
         self.identities = identities or ["Parent"]
         self.logins = 0
         self.chosen_index: int | None = None
+        self.private_organisation: bool | None = None
 
     async def __call__(
         self,
@@ -514,12 +517,19 @@ class FakeMitID:
         *_args,
         force_login=False,
         on_identity_selected=None,
+        private_organisation=False,
         **_kwargs,
     ):
         saved = None if force_login else await token_storage.load()
         if saved:
             return saved
         self.logins += 1
+        self.private_organisation = private_organisation
+        if self.tied_to_private_organisation and not private_organisation:
+            refusal = PrivateOrganisationError(
+                "UniLogin refused the login. Page says: Du er tilknyttet en privat organisation."
+            )
+            raise RuntimeError(f"MitID authentication failed: {refusal}") from refusal
         if on_login_required:
             on_login_required()
         if len(self.identities) > 1:
@@ -557,7 +567,12 @@ class TestLoginDrivenByAnotherProgram:
             monkeypatch.setattr(
                 "aula.auth_flow.create_client", AsyncMock(return_value=FakeAulaClient())
             )
-            clean_env = {"AULA_TOKEN_FILE": None, "AULA_MITID_IDENTITY": None, "AULA_OUTPUT": None}
+            clean_env = {
+                "AULA_TOKEN_FILE": None,
+                "AULA_MITID_IDENTITY": None,
+                "AULA_MITID_PRIVATE_ORGANISATION": None,
+                "AULA_OUTPUT": None,
+            }
             # The cli group reconfigures logging for the whole process, which
             # would silence the log assertions of tests that run after this one.
             root = logging.getLogger()
@@ -687,6 +702,46 @@ class TestLoginDrivenByAnotherProgram:
         assert result.exit_code == 0, result.output
         assert token_file.exists()
         assert mitid.chosen_index == 1
+
+    def test_login_goes_through_the_regular_mitid_by_default(self, run):
+        mitid = FakeMitID()
+
+        result = run("login", mitid=mitid)
+
+        assert result.exit_code == 0, result.output
+        assert mitid.private_organisation is False
+
+    def test_private_organisation_flag_reaches_the_login(self, run):
+        mitid = FakeMitID()
+
+        result = run("--private-organisation", "login", mitid=mitid)
+
+        assert result.exit_code == 0, result.output
+        assert mitid.private_organisation is True
+
+    def test_private_organisation_can_come_from_the_environment(self, run):
+        mitid = FakeMitID()
+
+        result = run("login", mitid=mitid, env={"AULA_MITID_PRIVATE_ORGANISATION": "1"})
+
+        assert result.exit_code == 0, result.output
+        assert mitid.private_organisation is True
+
+    def test_private_organisation_refusal_points_to_the_flag(self, run):
+        mitid = FakeMitID(private_organisation=True)
+
+        result = run("login", mitid=mitid)
+
+        assert result.exit_code == 1
+        assert "Du er tilknyttet en privat organisation." in result.stderr
+        assert "Add --private-organisation" in result.stderr
+
+    def test_private_organisation_login_passes_the_refusal(self, run):
+        mitid = FakeMitID(private_organisation=True)
+
+        result = run("--private-organisation", "login", mitid=mitid)
+
+        assert result.exit_code == 0, result.output
 
 
 class TestRefreshTokenConflict:

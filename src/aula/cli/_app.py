@@ -12,6 +12,7 @@ import click
 
 from .. import __version__
 from ..api_client import AulaApiClient
+from ..auth import PrivateOrganisationError
 from ..auth_flow import authenticate_and_create_client
 from ..config import CONFIG_FILE, DEFAULT_TOKEN_FILE, load_config, save_config
 from ..http import AulaRefreshTokenConflictError
@@ -153,6 +154,14 @@ class _AulaGroup(click.Group):
     help="Which MitID identity to log in as when there are several, 1 being the first "
     "(or AULA_MITID_IDENTITY env var). Asked for when omitted.",
 )
+@click.option(
+    "--private-organisation",
+    is_flag=True,
+    envvar="AULA_MITID_PRIVATE_ORGANISATION",
+    help="Log in through MitID for private organisation, for a MitID that UniLogin "
+    "refuses because it is tied to a private organisation "
+    "(or AULA_MITID_PRIVATE_ORGANISATION env var).",
+)
 @click.pass_context
 def cli(
     ctx,
@@ -164,6 +173,7 @@ def cli(
     output_format: str,
     token_file: Path | None,
     identity: int | None,
+    private_organisation: bool,
 ):
     """CLI for interacting with Aula API"""
     # Configure logging based on verbosity
@@ -196,6 +206,7 @@ def cli(
     ctx.obj["MITID_TOKEN_CODE"] = token_code
     ctx.obj["TOKEN_FILE"] = token_file
     ctx.obj["MITID_IDENTITY"] = identity
+    ctx.obj["PRIVATE_ORGANISATION"] = private_organisation
 
     if username:
         ctx.obj["MITID_USERNAME"] = username
@@ -301,7 +312,17 @@ async def _log_in(
             on_token_digits=_token_digits_provider(ctx),
             on_password=_password_provider(ctx),
             force_login=force_login,
+            private_organisation=ctx.obj.get("PRIVATE_ORGANISATION", False),
         )
+    except RuntimeError as e:
+        refusal = e.__cause__
+        if isinstance(refusal, PrivateOrganisationError) and not ctx.obj.get(
+            "PRIVATE_ORGANISATION"
+        ):
+            raise click.ClickException(
+                f"{refusal} Add --private-organisation to log in that way."
+            ) from e
+        raise
     finally:
         qr_display.stop()
     mitid.warn_if_identity_went_unused()
