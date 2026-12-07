@@ -213,6 +213,26 @@ async def test_private_organisation_raises_with_its_text_and_posts_nothing(scrip
     assert "private organisation" in str(caught.value)
     assert "Du er tilknyttet en privat organisation." in str(caught.value)
     assert not server.sent("POST", f"{REALM}/login-actions/post-broker-login")
+    assert "private_organisation=True" in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_confirmation_page_with_only_a_next_button_is_submitted(script):
+    server = FakeLogin(confirmation_button=True)
+    _, result = await log_in(server)
+    assert result["tokens"]["access_token"] == "access-1"
+    (confirm,) = server.sent("POST", f"{REALM}/login-actions/confirm")
+    assert form_body(confirm) == {}
+
+
+@pytest.mark.asyncio
+async def test_private_organisation_login_chooses_the_private_idp(script):
+    server = FakeLogin(private_organisation=True)
+    _, result = await log_in(server, private_organisation=True)
+    assert result["tokens"]["access_token"] == "access-1"
+    (choice,) = server.sent("POST", f"{REALM}/login-actions/authenticate")
+    assert form_body(choice) == {"selectedIdp": "nemlogin3_privat"}
+    assert server.sent("POST", f"{REALM}/broker/nemlogin3_privat/endpoint")
 
 
 @pytest.mark.asyncio

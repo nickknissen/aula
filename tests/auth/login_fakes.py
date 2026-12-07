@@ -58,12 +58,16 @@ def encode_aux() -> str:
     return base64.b64encode(json.dumps(aux).encode()).decode()
 
 
-SAML_FORM_PAGE = html(
-    f'<form method="post" action="{REALM}/broker/nemlogin3/endpoint">'
-    '<input type="hidden" name="RelayState" value="relay-1">'
-    f'<input type="hidden" name="SAMLResponse" value="{SAML_RESPONSE}">'
-    "</form><script>document.forms[0].submit()</script>"
-)
+IDPS = ("nemlogin3", "nemlogin3_privat")
+
+
+def saml_form_page(idp: str) -> str:
+    return html(
+        f'<form method="post" action="{REALM}/broker/{idp}/endpoint">'
+        '<input type="hidden" name="RelayState" value="relay-1">'
+        f'<input type="hidden" name="SAMLResponse" value="{SAML_RESPONSE}">'
+        "</form><script>document.forms[0].submit()</script>"
+    )
 
 
 @dataclass
@@ -82,8 +86,10 @@ class FakeLogin:
     mitid_error: str | None = None
     roles: bool = False
     confirmation: bool = False
+    confirmation_button: bool = False
     private_organisation: bool = False
     refuse_post_broker_login: bool = False
+    idp: str = "nemlogin3"
     app_redirect: Callable[[str], str] | None = None
     tokens: dict[str, Any] = field(
         default_factory=lambda: {
@@ -134,7 +140,7 @@ class FakeLogin:
             )
         if url == f"{BROKER}/NDBD/init":
             return redirect("https://security-check.stil.dk/NDBD/validate?x=1")
-        if url == f"{REALM}/broker/nemlogin3/login":
+        if url in [f"{REALM}/broker/{idp}/login" for idp in IDPS]:
             return redirect(f"{NEMLOGIN}/idp/saml/3.0/?RelayState=r&SAMLRequest=q")
         if url == f"{NEMLOGIN}/idp/saml/3.0/":
             return redirect(f"{MITID}/idp/saml/3.0/?RelayState=r&SAMLRequest=q", status=307)
@@ -184,7 +190,7 @@ class FakeLogin:
                 f"{links}"
             )
         if url == f"{MITID}/login/chosen":
-            return httpx.Response(200, text=SAML_FORM_PAGE)
+            return httpx.Response(200, text=saml_form_page(self.idp))
         if url == f"{MITID}/login/error":
             return page(
                 f'<div class="validation-summary-errors"><p>{self.mitid_error}</p></div>'
@@ -215,7 +221,7 @@ class FakeLogin:
         return redirect(f"{APP_REDIRECT_URI}?{urlencode({'code': AULA_CODE, 'state': state})}")
 
     def _post_broker_login_page(self) -> httpx.Response:
-        if self.private_organisation:
+        if self.private_organisation and self.idp != "nemlogin3_privat":
             return page(
                 '<p class="kc-feedback-text">Du er tilknyttet en privat organisation. '
                 "Kontakt din skole.</p>"
@@ -230,11 +236,12 @@ class FakeLogin:
 
     def _post(self, url: str, request: httpx.Request) -> httpx.Response | None:
         body = form_body(request)
-        if url == f"{REALM}/login-actions/authenticate" and body == {"selectedIdp": "nemlogin3"}:
+        if url == f"{REALM}/login-actions/authenticate" and body.get("selectedIdp") in IDPS:
+            self.idp = body["selectedIdp"]
             return redirect(
-                f"{REALM}/broker/nemlogin3/login?client_id=c&session_code=s&tab_id=t",
+                f"{REALM}/broker/{self.idp}/login?client_id=c&session_code=s&tab_id=t",
                 status=303,
-                cookies=["RECENTLY_USED_IDP=nemlogin3; Path=/"],
+                cookies=[f"RECENTLY_USED_IDP={self.idp}; Path=/"],
             )
         if url == f"{MITID}/login/mitid/initialize":
             payload = {"CoreClientUrl": "u", "Checksum": "c", "Algorithm": "a", "Aux": encode_aux()}
@@ -244,10 +251,10 @@ class FakeLogin:
                 return redirect("/loginoption?returnUrl=x")
             if self.mitid_error:
                 return redirect("/login/error")
-            return httpx.Response(200, text=SAML_FORM_PAGE)
+            return httpx.Response(200, text=saml_form_page(self.idp))
         if url == f"{MITID}/loginoption":
             return redirect("/login/chosen")
-        if url == f"{REALM}/broker/nemlogin3/endpoint":
+        if url in [f"{REALM}/broker/{idp}/endpoint" for idp in IDPS]:
             return redirect(
                 f"{REALM}/login-actions/post-broker-login?client_data=d&client_id=c&tab_id=t"
             )
@@ -266,8 +273,16 @@ class FakeLogin:
                     '<input type="hidden" name="confirmed" value="">'
                     '<input type="hidden" name="code" value="confirm-1"></form>'
                 )
+            if self.confirmation_button:
+                return page(
+                    '<form method="post" action="/auth/realms/broker/login-actions/confirm?x=1">'
+                    '<button id="confirmation-button" name="accept" type="submit">Næste</button>'
+                    "</form>"
+                )
             return self._after_post_broker_login()
-        if url == f"{REALM}/login-actions/confirm" and body.get("confirmed") == "true":
+        if url == f"{REALM}/login-actions/confirm" and (
+            body.get("confirmed") == "true" or self.confirmation_button
+        ):
             return self._after_post_broker_login()
         if url == ACS:
             self.saml_received = True

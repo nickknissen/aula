@@ -1173,6 +1173,7 @@ class TestAuthenticateAndCreateClient:
             on_token_digits=None,
             on_password=None,
             on_otp_code=None,
+            private_organisation=False,
         )
 
 

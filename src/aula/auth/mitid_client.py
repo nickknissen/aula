@@ -79,6 +79,11 @@ def _soup(response: httpx.Response) -> BeautifulSoup:
     return BeautifulSoup(response.text, "html.parser")
 
 
+def _next_button_form(soup: BeautifulSoup) -> Tag | None:
+    """The broker's "logged in" page: a form with only a Next button."""
+    return soup.select_one("form:has(#confirmation-button)")
+
+
 def _form_inputs(form: Tag) -> tuple[str, dict[str, str]]:
     """The form's action and its input fields, leaving out buttons as a browser does."""
     action, fields = parse_form(form)
@@ -196,6 +201,10 @@ class _CallbackGuard:
         return guarded
 
 
+_MITID_IDP = "nemlogin3"
+_PRIVATE_ORGANISATION_IDP = "nemlogin3_privat"
+
+
 class MitIDAuthClient:
     """Logs in to Aula with MitID and refreshes the tokens it gets."""
 
@@ -211,11 +220,13 @@ class MitIDAuthClient:
         on_token_digits: Callable[[], Awaitable[str]] | None = None,
         on_password: Callable[[], Awaitable[str]] | None = None,
         on_otp_code: Callable[[str], None] | None = None,
+        private_organisation: bool = False,
     ) -> None:
         if auth_method not in _AUTH_METHODS:
             raise ValueError(f"auth_method must be 'app' or 'token', not {auth_method!r}")
         self._mitid_username = mitid_username
         self._auth_method = _AUTH_METHODS[auth_method]
+        self._idp = _PRIVATE_ORGANISATION_IDP if private_organisation else _MITID_IDP
         self._on_qr_codes = on_qr_codes
         self._on_qr_done = on_qr_done
         self._on_identity_selected = on_identity_selected
@@ -366,7 +377,7 @@ class MitIDAuthClient:
         action, _ = parse_form(form)
         action_url = idp_page.url.join(action)
         _LOGGER.info("Step 3: choosing MitID at %s", diagnostic_url(action_url))
-        response = await self._session.post_form(action_url, {"selectedIdp": "nemlogin3"})
+        response = await self._session.post_form(action_url, {"selectedIdp": self._idp})
         if not response.is_redirect:
             raise SAMLError(f"{purpose}: expected a redirect, got HTTP {response.status_code}")
         response = await self._follow(
@@ -410,11 +421,14 @@ class MitIDAuthClient:
 
         if response.status_code == 200:
             confirmation = _soup(response)
-            confirm_form = find_form_with_input(confirmation, "confirmed")
+            confirm_form = find_form_with_input(confirmation, "confirmed") or _next_button_form(
+                confirmation
+            )
             if confirm_form is not None:
                 _LOGGER.info("Step 9: confirming at the broker")
                 action, fields = _form_inputs(confirm_form)
-                fields["confirmed"] = "true"
+                if "confirmed" in fields:
+                    fields["confirmed"] = "true"
                 response = await self._session.post_form(response.url.join(action), fields)
 
         if not response.is_redirect:
@@ -432,7 +446,7 @@ class MitIDAuthClient:
         if feedback and "privat" in feedback.lower():
             return SAMLError(
                 f"The broker refused the login because the identity is tied to a private "
-                f"organisation: {feedback}"
+                f"organisation. Log in with private_organisation=True. Page says: {feedback}"
             )
         message = f"The post-broker-login page has no form: HTTP {page.status_code}"
         return SAMLError(with_page_text(message, feedback))

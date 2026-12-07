@@ -189,6 +189,7 @@ async def authenticate(
     on_otp_code: Callable[[str], None] | None = None,
     on_qr_done: Callable[[], None] | None = None,
     allow_login: bool = True,
+    private_organisation: bool = False,
 ) -> dict[str, Any]:
     """Authenticate via MitID (or cached tokens) and return credential data.
 
@@ -217,6 +218,8 @@ async def authenticate(
         force_login: When ``True``, bypass cached credentials and perform a
             fresh MitID login to restore a valid session cookie jar.
         allow_login: When ``False``, never start a MitID login.
+        private_organisation: Log in through "MitID for privat organisation", which
+            UniLogin requires for a MitID that is tied to a private organisation.
 
     Errors raised by the callbacks reach the caller unchanged.
 
@@ -245,6 +248,7 @@ async def authenticate(
         on_token_digits=on_token_digits,
         on_password=on_password,
         on_otp_code=on_otp_code,
+        private_organisation=private_organisation,
     ) as auth_client:
         token_data = (
             None if force_login else (await token_storage.load() if token_storage else None)
@@ -346,6 +350,7 @@ async def authenticate_and_create_client(
     on_qr_done: Callable[[], None] | None = None,
     force_login: bool = False,
     allow_login: bool = True,
+    private_organisation: bool = False,
 ) -> AulaApiClient:
     """Authenticate via MitID (or cached tokens) and return a ready-to-use client.
 
@@ -364,6 +369,7 @@ async def authenticate_and_create_client(
             session still works.
         allow_login: When ``False``, raise ``AulaLoginRequiredError`` instead of
             starting a MitID login.
+        private_organisation: Log in through "MitID for privat organisation".
     """
     token_data = await authenticate(
         mitid_username,
@@ -379,6 +385,7 @@ async def authenticate_and_create_client(
         on_otp_code=on_otp_code,
         on_qr_done=on_qr_done,
         allow_login=allow_login,
+        private_organisation=private_organisation,
     )
     try:
         return await create_client(token_data, token_storage=token_storage)
