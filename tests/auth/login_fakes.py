@@ -88,6 +88,7 @@ class FakeLogin:
     confirmation: bool = False
     confirmation_button: bool = False
     private_organisation: bool = False
+    alert_markup: bool = False
     refuse_post_broker_login: bool = False
     idp: str = "nemlogin3"
     app_redirect: Callable[[str], str] | None = None
@@ -222,8 +223,9 @@ class FakeLogin:
 
     def _post_broker_login_page(self) -> httpx.Response:
         if self.private_organisation and self.idp != "nemlogin3_privat":
+            css_class = "alert-text" if self.alert_markup else "kc-feedback-text"
             return page(
-                '<p class="kc-feedback-text">Du er tilknyttet en privat organisation. '
+                f'<p class="{css_class}">Du er tilknyttet en privat organisation. '
                 "Kontakt din skole.</p>"
             )
         role_field = '<input type="hidden" name="selected-aktoer" value="">' if self.roles else ""

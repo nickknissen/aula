@@ -237,6 +237,13 @@ async def test_confirmation_page_with_only_a_next_button_is_submitted(script):
 
 
 @pytest.mark.asyncio
+async def test_private_organisation_is_recognised_on_the_alert_markup(script):
+    server = FakeLogin(private_organisation=True, alert_markup=True)
+    with pytest.raises(PrivateOrganisationError):
+        await log_in(server)
+
+
+@pytest.mark.asyncio
 async def test_private_organisation_login_chooses_the_private_idp(script):
     server = FakeLogin(private_organisation=True)
     _, result = await log_in(server, private_organisation=True)
