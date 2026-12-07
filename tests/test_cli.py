@@ -504,6 +504,7 @@ class FakeMitID:
         self.identities = identities or ["Parent"]
         self.logins = 0
         self.chosen_index: int | None = None
+        self.private_organisation: bool | None = None
 
     async def __call__(
         self,
@@ -514,12 +515,14 @@ class FakeMitID:
         *_args,
         force_login=False,
         on_identity_selected=None,
+        private_organisation=False,
         **_kwargs,
     ):
         saved = None if force_login else await token_storage.load()
         if saved:
             return saved
         self.logins += 1
+        self.private_organisation = private_organisation
         if on_login_required:
             on_login_required()
         if len(self.identities) > 1:
@@ -557,7 +560,12 @@ class TestLoginDrivenByAnotherProgram:
             monkeypatch.setattr(
                 "aula.auth_flow.create_client", AsyncMock(return_value=FakeAulaClient())
             )
-            clean_env = {"AULA_TOKEN_FILE": None, "AULA_MITID_IDENTITY": None, "AULA_OUTPUT": None}
+            clean_env = {
+                "AULA_TOKEN_FILE": None,
+                "AULA_MITID_IDENTITY": None,
+                "AULA_MITID_PRIVATE_ORGANISATION": None,
+                "AULA_OUTPUT": None,
+            }
             # The cli group reconfigures logging for the whole process, which
             # would silence the log assertions of tests that run after this one.
             root = logging.getLogger()
@@ -687,6 +695,30 @@ class TestLoginDrivenByAnotherProgram:
         assert result.exit_code == 0, result.output
         assert token_file.exists()
         assert mitid.chosen_index == 1
+
+    def test_login_goes_through_the_regular_mitid_by_default(self, run):
+        mitid = FakeMitID()
+
+        result = run("login", mitid=mitid)
+
+        assert result.exit_code == 0, result.output
+        assert mitid.private_organisation is False
+
+    def test_private_organisation_flag_reaches_the_login(self, run):
+        mitid = FakeMitID()
+
+        result = run("--private-organisation", "login", mitid=mitid)
+
+        assert result.exit_code == 0, result.output
+        assert mitid.private_organisation is True
+
+    def test_private_organisation_can_come_from_the_environment(self, run):
+        mitid = FakeMitID()
+
+        result = run("login", mitid=mitid, env={"AULA_MITID_PRIVATE_ORGANISATION": "1"})
+
+        assert result.exit_code == 0, result.output
+        assert mitid.private_organisation is True
 
 
 class TestRefreshTokenConflict:
