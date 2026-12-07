@@ -12,6 +12,7 @@ import click
 
 from .. import __version__
 from ..api_client import AulaApiClient
+from ..auth import PrivateOrganisationError
 from ..auth_flow import authenticate_and_create_client
 from ..config import CONFIG_FILE, DEFAULT_TOKEN_FILE, load_config, save_config
 from ..http import AulaRefreshTokenConflictError
@@ -313,6 +314,15 @@ async def _log_in(
             force_login=force_login,
             private_organisation=ctx.obj.get("PRIVATE_ORGANISATION", False),
         )
+    except RuntimeError as e:
+        refusal = e.__cause__
+        if isinstance(refusal, PrivateOrganisationError) and not ctx.obj.get(
+            "PRIVATE_ORGANISATION"
+        ):
+            raise click.ClickException(
+                f"{refusal} Add --private-organisation to log in that way."
+            ) from e
+        raise
     finally:
         qr_display.stop()
     mitid.warn_if_identity_went_unused()

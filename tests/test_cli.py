@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from aula import __version__, cli
 from aula.api_client import AulaApiClient
+from aula.auth import PrivateOrganisationError
 from aula.cli._app import _password_provider, _print_otp_code, _token_digits_provider
 from aula.cli._helpers import (
     _WIDGET_ID_CACHE,
@@ -500,7 +501,8 @@ class TestLogout:
 class FakeMitID:
     """Stands in for ``aula.auth_flow.authenticate``, the MitID boundary."""
 
-    def __init__(self, identities: list[str] | None = None):
+    def __init__(self, identities: list[str] | None = None, private_organisation: bool = False):
+        self.tied_to_private_organisation = private_organisation
         self.identities = identities or ["Parent"]
         self.logins = 0
         self.chosen_index: int | None = None
@@ -523,6 +525,11 @@ class FakeMitID:
             return saved
         self.logins += 1
         self.private_organisation = private_organisation
+        if self.tied_to_private_organisation and not private_organisation:
+            refusal = PrivateOrganisationError(
+                "UniLogin refused the login. Page says: Du er tilknyttet en privat organisation."
+            )
+            raise RuntimeError(f"MitID authentication failed: {refusal}") from refusal
         if on_login_required:
             on_login_required()
         if len(self.identities) > 1:
@@ -719,6 +726,22 @@ class TestLoginDrivenByAnotherProgram:
 
         assert result.exit_code == 0, result.output
         assert mitid.private_organisation is True
+
+    def test_private_organisation_refusal_points_to_the_flag(self, run):
+        mitid = FakeMitID(private_organisation=True)
+
+        result = run("login", mitid=mitid)
+
+        assert result.exit_code == 1
+        assert "Du er tilknyttet en privat organisation." in result.stderr
+        assert "Add --private-organisation" in result.stderr
+
+    def test_private_organisation_login_passes_the_refusal(self, run):
+        mitid = FakeMitID(private_organisation=True)
+
+        result = run("--private-organisation", "login", mitid=mitid)
+
+        assert result.exit_code == 0, result.output
 
 
 class TestRefreshTokenConflict:
