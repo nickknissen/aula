@@ -443,7 +443,7 @@ class MitIDAuthClient:
 
     @staticmethod
     def _broker_page_error(page: httpx.Response, soup: BeautifulSoup) -> SAMLError:
-        feedback = element_text(soup, ".kc-feedback-text")
+        feedback = element_text(soup, ".alert-text, .kc-feedback-text")
         if feedback and "privat" in feedback.lower():
             return PrivateOrganisationError(
                 "UniLogin refused the login because this MitID is tied to a private "

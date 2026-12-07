@@ -315,8 +315,10 @@ Post the form's fields, with the change above. Answers:
   none).
 
 **Private organisation.** When the user's identity is tied to a private organisation, the
-`post-broker-login` page shows no form, but an error in an element with class
-`kc-feedback-text` ("Du er tilknyttet en privat organisation. ..."). Do not post anything.
+`post-broker-login` page shows no form, but an error in an element with class `alert-text` or
+class `kc-feedback-text` ("Du er tilknyttet en privat organisation. ..."). The live broker page
+uses `alert-text`; earlier reports had `kc-feedback-text`. Look for both, and use the first
+element found. Do not post anything.
 Raise `PrivateOrganisationError`, as described under
 [MitID for private organisation](#mitid-for-private-organisation).
 
@@ -463,7 +465,7 @@ means nothing to a user of the CLI or of hass-aula.
 - Step 9 raises it for the refusal, in place of the plain `SAMLError`. As before, nothing is
   posted.
 - Its message says that the MitID is tied to a private organisation, that the login has to go
-  through "MitID for private organisation", and quotes the text in `kc-feedback-text`. It names
+  through "MitID for private organisation", and quotes the refusal text from step 9. It names
   no Python argument and no CLI option, because both library and CLI users read it.
 - It is raised the same way with `private_organisation=True`. That can only happen if UniLogin
   refuses the private login too, and the caller should see that.
@@ -472,6 +474,12 @@ means nothing to a user of the CLI or of hass-aula.
   every other `MitIDAuthError`, with the `PrivateOrganisationError` as `__cause__`. hass-aula
   already reads `TokenInvalidError` and `PasswordInvalidError` from `__cause__`, and will read
   this one the same way.
+
+**Correction 2026-12-07 (1.28.1).** The author of PR #300 reported, from a live login with a
+MitID that is tied to a private organisation, that the refusal text is in an element with class
+`alert-text`, not `kc-feedback-text`. Version 1.28.0 looked only for `kc-feedback-text`, so the
+live refusal ended as "The post-broker-login page has no form: HTTP 200" and
+`PrivateOrganisationError` was never raised. Step 9 now names both classes.
 
 ## Public interface to keep
 
@@ -574,7 +582,8 @@ an authorization code or raises. At least:
 8. A refused post-broker-login quotes the page; private organisation raises
    `PrivateOrganisationError` with its text, names neither `private_organisation=True` nor a CLI
    option, and posts nothing. Through `aula.auth_flow.authenticate` it arrives as a
-   `RuntimeError` whose `__cause__` is the `PrivateOrganisationError`.
+   `RuntimeError` whose `__cause__` is the `PrivateOrganisationError`. The refusal is
+   recognised with its text in an `alert-text` element and in a `kc-feedback-text` element.
 9. State missing, empty or wrong, and code missing: no token request is made.
 10. The token request carries the code verifier.
 11. Token method checks: digits, password, authenticator not offered.
@@ -620,7 +629,7 @@ Sources of the facts above:
 | Public interface | `auth_flow.py`, the tests that call `MitIDAuthClient`, and hass-aula's use of it; `timeout=30`, `is_authenticated`, `mitid_client` and the `{"success": True, ...}` return shape appear in none of those and were taken from the current `mitid_client.py`'s signature |
 | Step 9 empty body | the same capture |
 | Errors passing unwrapped, empty username, refresh message | hass-aula's code and `tests/auth/test_refresh_tokens.py` |
-| MitID for private organisation (`nemlogin3_privat`, the page with only a Next button) | PR #300 (2026-12-07), tested by its author with a real MitID that is tied to a private organisation |
+| MitID for private organisation (`nemlogin3_privat`, the page with only a Next button) | PR #300 (2026-12-07), tested by its author with a real MitID that is tied to a private organisation; the `alert-text` class from the author's comment on #300 after a live refusal (2026-12-07) |
 
 The spec writer had read parts of the GPL client earlier on 2026-12-02 (while comparing it with
 this library), and parts of the current `mitid_client.py` (its public interface, refresh, and

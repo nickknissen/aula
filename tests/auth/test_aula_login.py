@@ -221,6 +221,15 @@ async def test_private_organisation_raises_with_its_text_and_posts_nothing(scrip
     assert not server.sent("POST", f"{REALM}/login-actions/post-broker-login")
 
 
+@pytest.mark.asyncio
+async def test_private_organisation_refusal_in_alert_text_raises_and_posts_nothing(script):
+    server = FakeLogin(private_organisation=True, refusal_class="alert-text")
+    with pytest.raises(PrivateOrganisationError) as caught:
+        await log_in(server)
+    assert "Du er tilknyttet en privat organisation." in str(caught.value)
+    assert not server.sent("POST", f"{REALM}/login-actions/post-broker-login")
+
+
 def test_private_organisation_error_is_exported_from_aula_auth():
     from aula.auth import PrivateOrganisationError as exported
 
