@@ -17,6 +17,7 @@ from aula.auth.exceptions import (
     MitIDError,
     NetworkError,
     OAuthError,
+    PrivateOrganisationError,
     SAMLError,
     SecurityCheckError,
     TokenInvalidError,
@@ -208,12 +209,22 @@ async def test_refused_post_broker_login_quotes_the_page(script):
 @pytest.mark.asyncio
 async def test_private_organisation_raises_with_its_text_and_posts_nothing(script):
     server = FakeLogin(private_organisation=True)
-    with pytest.raises(SAMLError) as caught:
+    with pytest.raises(PrivateOrganisationError) as caught:
         await log_in(server)
-    assert "private organisation" in str(caught.value)
-    assert "Du er tilknyttet en privat organisation." in str(caught.value)
+    message = str(caught.value)
+    assert isinstance(caught.value, SAMLError)
+    assert "private organisation" in message
+    assert '"MitID for private organisation"' in message
+    assert "Du er tilknyttet en privat organisation." in message
+    assert "private_organisation=True" not in message
+    assert "--" not in message
     assert not server.sent("POST", f"{REALM}/login-actions/post-broker-login")
-    assert "private_organisation=True" in str(caught.value)
+
+
+def test_private_organisation_error_is_exported_from_aula_auth():
+    from aula.auth import PrivateOrganisationError as exported
+
+    assert exported is PrivateOrganisationError
 
 
 @pytest.mark.asyncio

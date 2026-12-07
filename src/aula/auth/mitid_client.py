@@ -34,6 +34,7 @@ from .exceptions import (
     MitIDError,
     NetworkError,
     OAuthError,
+    PrivateOrganisationError,
     RateLimitedError,
     SAMLError,
     SecurityCheckError,
@@ -444,9 +445,10 @@ class MitIDAuthClient:
     def _broker_page_error(page: httpx.Response, soup: BeautifulSoup) -> SAMLError:
         feedback = element_text(soup, ".kc-feedback-text")
         if feedback and "privat" in feedback.lower():
-            return SAMLError(
-                f"The broker refused the login because the identity is tied to a private "
-                f"organisation. Log in with private_organisation=True. Page says: {feedback}"
+            return PrivateOrganisationError(
+                "UniLogin refused the login because this MitID is tied to a private "
+                'organisation. Log in through "MitID for private organisation" instead. '
+                f"Page says: {feedback}"
             )
         message = f"The post-broker-login page has no form: HTTP {page.status_code}"
         return SAMLError(with_page_text(message, feedback))
