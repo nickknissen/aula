@@ -79,6 +79,11 @@ def _soup(response: httpx.Response) -> BeautifulSoup:
     return BeautifulSoup(response.text, "html.parser")
 
 
+def _next_button_form(soup: BeautifulSoup) -> Tag | None:
+    """The broker's "logged in" page: a form with only a Next button."""
+    return soup.select_one("form:has(#confirmation-button)")
+
+
 def _form_inputs(form: Tag) -> tuple[str, dict[str, str]]:
     """The form's action and its input fields, leaving out buttons as a browser does."""
     action, fields = parse_form(form)
@@ -416,11 +421,14 @@ class MitIDAuthClient:
 
         if response.status_code == 200:
             confirmation = _soup(response)
-            confirm_form = find_form_with_input(confirmation, "confirmed")
+            confirm_form = find_form_with_input(confirmation, "confirmed") or _next_button_form(
+                confirmation
+            )
             if confirm_form is not None:
                 _LOGGER.info("Step 9: confirming at the broker")
                 action, fields = _form_inputs(confirm_form)
-                fields["confirmed"] = "true"
+                if "confirmed" in fields:
+                    fields["confirmed"] = "true"
                 response = await self._session.post_form(response.url.join(action), fields)
 
         if not response.is_redirect:

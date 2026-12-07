@@ -86,6 +86,7 @@ class FakeLogin:
     mitid_error: str | None = None
     roles: bool = False
     confirmation: bool = False
+    confirmation_button: bool = False
     private_organisation: bool = False
     refuse_post_broker_login: bool = False
     idp: str = "nemlogin3"
@@ -272,8 +273,16 @@ class FakeLogin:
                     '<input type="hidden" name="confirmed" value="">'
                     '<input type="hidden" name="code" value="confirm-1"></form>'
                 )
+            if self.confirmation_button:
+                return page(
+                    '<form method="post" action="/auth/realms/broker/login-actions/confirm?x=1">'
+                    '<button id="confirmation-button" name="accept" type="submit">Næste</button>'
+                    "</form>"
+                )
             return self._after_post_broker_login()
-        if url == f"{REALM}/login-actions/confirm" and body.get("confirmed") == "true":
+        if url == f"{REALM}/login-actions/confirm" and (
+            body.get("confirmed") == "true" or self.confirmation_button
+        ):
             return self._after_post_broker_login()
         if url == ACS:
             self.saml_received = True
