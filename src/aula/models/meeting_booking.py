@@ -59,7 +59,7 @@ def replace_booked_meetings(
 
 def _interval(start: str, end: str) -> tuple[datetime, datetime]:
     beginning, ending = datetime.fromisoformat(start), datetime.fromisoformat(end)
-    if beginning.utcoffset() is None or ending.utcoffset() is None or ending <= beginning:
+    if beginning.tzinfo is None or ending.tzinfo is None or ending <= beginning:
         raise ValueError("Meeting timestamps must include an offset and a positive duration")
     return beginning, ending
 
