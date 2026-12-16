@@ -4,6 +4,8 @@ from typing import Any
 from ..utils.mapping import get_in
 from .base import AulaDataClass
 
+CUSTODY_KEY = "hasCustodyOrExtendedAccess"
+
 
 @dataclass
 class Child(AulaDataClass):
@@ -45,7 +47,7 @@ class Child(AulaDataClass):
 
         None when Aula did not say, which is not the same as no.
         """
-        value = (self._raw or {}).get("hasCustodyOrExtendedAccess")
+        value = (self._raw or {}).get(CUSTODY_KEY)
         return value if isinstance(value, bool) else None
 
 

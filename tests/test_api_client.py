@@ -247,6 +247,35 @@ class TestGetProfile:
         profile = await client.get_profile()
         assert [c.id for c in profile.children] == [1]
 
+    def _profile_denying_custody(self):
+        profile = self._profile_with_own_child()
+        profile["children"][0]["hasCustodyOrExtendedAccess"] = False
+        return profile
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("in_context", [True, False])
+    async def test_custody_comes_from_the_profile_context(self, client, http, in_context):
+        """getProfilesByLogin answers False even for a guardian with custody."""
+        self._answer_profiles(http, [self._profile_denying_custody()])
+        child = {
+            "id": 1,
+            "profileId": 11,
+            "name": "Barn Et",
+            "hasCustodyOrExtendedAccess": in_context,
+        }
+        http.aula(CONTEXT, ok({"institutions": [{"name": "Skole A", "children": [child]}]}))
+        profile = await client.get_profile()
+        assert [c.has_custody_or_extended_access for c in profile.children] == [in_context]
+        assert profile.children[0].institution_name == "Skole A"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("context", [http_status(500), ok(None), ok({"institutions": []})])
+    async def test_custody_is_unknown_without_the_profile_context(self, client, http, context):
+        self._answer_profiles(http, [self._profile_denying_custody()])
+        http.aula(CONTEXT, context)
+        profile = await client.get_profile()
+        assert [c.has_custody_or_extended_access for c in profile.children] == [None]
+
     @pytest.mark.asyncio
     async def test_unparsable_extended_access_child_keeps_own_children(self, client, http):
         self._answer_profiles(http, [self._profile_with_own_child()])

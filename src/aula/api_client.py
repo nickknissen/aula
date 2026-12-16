@@ -75,6 +75,7 @@ from .models import (
     WidgetConfiguration,
     merge_duplicate_lessons,
 )
+from .models.child import CUSTODY_KEY
 from .models.meeting_booking import MEETING_TYPES, meeting_bookings, replace_booked_meetings
 from .models.pagination import PaginationResult
 from .utils.dates import aula_today
@@ -229,6 +230,22 @@ def _parse_records[T](
             skipped.add(e, item)
     skipped.raise_if_none_parsed(parsed, status_code)
     return parsed
+
+
+def _take_custody_from_context(children: list[Child], institutions: list[dict[str, Any]]) -> None:
+    """Replace the custody flag of ``children`` with the one in ``getProfileContext``.
+
+    ``getProfilesByLogin`` answers False even for a guardian with custody, so a child
+    the context does not mention is left unknown.
+    """
+    custody = {
+        child.get("id"): child.get(CUSTODY_KEY)
+        for institution in institutions
+        for child in institution.get("children") or []
+        if isinstance(child, dict)
+    }
+    for child in children:
+        child._raw = {**(child._raw or {}), CUSTODY_KEY: custody.get(child.id)}
 
 
 def _api_version_of(url: str) -> int | None:
@@ -793,7 +810,11 @@ class AulaApiClient:
         raw_children = _as_list(profile_dict.get("children"), "children", resp.status_code)
         children = _parse_records(raw_children, Child.from_dict, "child", resp.status_code)
 
-        children.extend(await self._extended_access_children({child.id for child in children}))
+        institutions = await self._context_institutions()
+        _take_custody_from_context(children, institutions)
+        children.extend(
+            self._extended_access_children({child.id for child in children}, institutions)
+        )
 
         raw_institution_profiles = _as_list(
             profile_dict.get("institutionProfiles"), "institutionProfiles", resp.status_code
@@ -816,22 +837,26 @@ class AulaApiClient:
 
         return profile
 
-    async def _extended_access_children(self, known_ids: set[int]) -> list[Child]:
+    async def _context_institutions(self) -> list[dict[str, Any]]:
+        """The institutions in ``getProfileContext``, or none when it cannot be fetched."""
+        try:
+            context = await self.get_profile_context()
+        except HttpRequestError as e:
+            _LOGGER.warning("Could not fetch custody and extended-access children: %s", e)
+            return []
+        institutions = get_in(context, "data.institutions", default=None) or []
+        return [i for i in institutions if isinstance(i, dict)]
+
+    def _extended_access_children(
+        self, known_ids: set[int], institutions: list[dict[str, Any]]
+    ) -> list[Child]:
         """Children the guardian has extended access to ("udvidet adgang", e.g. a bonus parent).
 
         Aula only lists them in ``getProfileContext``, not in ``getProfilesByLogin``.
         """
-        try:
-            context = await self.get_profile_context()
-        except HttpRequestError as e:
-            _LOGGER.warning("Could not fetch extended-access children: %s", e)
-            return []
-
         children = []
         skipped = _SkippedRecords("extended-access child")
-        for institution in get_in(context, "data.institutions", default=None) or []:
-            if not isinstance(institution, dict):
-                continue
+        for institution in institutions:
             for child_dict in skipped.objects(institution.get("children") or []):
                 if child_dict.get("id") in known_ids:
                     continue
