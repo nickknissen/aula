@@ -1089,6 +1089,36 @@ class TestAuthenticateAndCreateClient:
         assert result is recovered_client
 
     @pytest.mark.asyncio
+    async def test_retry_keeps_every_login_option(self, token_storage):
+        with (
+            patch("aula.auth_flow.authenticate", new_callable=AsyncMock) as mock_authenticate,
+            patch("aula.auth_flow.create_client", new_callable=AsyncMock) as mock_create,
+        ):
+            mock_authenticate.return_value = {"tokens": {"access_token": "tok"}}
+            mock_create.side_effect = [
+                AulaAuthenticationError("HTTP 403", status_code=403),
+                MagicMock(),
+            ]
+            await authenticate_and_create_client(
+                "user",
+                token_storage,
+                on_qr_codes=MagicMock(),
+                on_login_required=MagicMock(),
+                httpx_client=MagicMock(),
+                on_identity_selected=AsyncMock(),
+                auth_method="token",
+                on_token_digits=AsyncMock(),
+                on_password=AsyncMock(),
+                on_otp_code=MagicMock(),
+                on_qr_done=MagicMock(),
+                private_organisation=True,
+            )
+
+        first, retry = mock_authenticate.await_args_list
+        assert retry.args == first.args
+        assert retry.kwargs == {**first.kwargs, "force_login": True}
+
+    @pytest.mark.asyncio
     async def test_no_login_raises_when_stored_session_is_rejected(self, token_storage):
         rejected = AulaAuthenticationError("HTTP 403", status_code=403)
 
