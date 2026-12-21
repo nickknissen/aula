@@ -95,6 +95,25 @@ class TestQrDisplay:
 
         assert capsys.readouterr().out.count("QR code 1 of 2") == 2
 
+    def test_says_the_codes_were_read_once_without_a_terminal(self, monkeypatch, capsys):
+        monkeypatch.setattr(qr_module, "_stdout_is_tty", lambda: False)
+        display = TerminalQRDisplay()
+
+        display.show(_qr("part-one"), _qr("part-two"))
+        display.done()
+        display.done()
+
+        assert capsys.readouterr().out.count("Codes read.") == 1
+
+    @pytest.mark.parametrize("tty", [True, False])
+    def test_done_writes_nothing_when_no_codes_were_shown(self, monkeypatch, capsys, tty):
+        monkeypatch.setattr(qr_module, "_stdout_is_tty", lambda: tty)
+        display = TerminalQRDisplay()
+
+        display.done()
+
+        assert capsys.readouterr().out == ""
+
     @pytest.mark.parametrize("tty", [True, False])
     def test_stop_writes_nothing_when_no_codes_were_shown(self, monkeypatch, capsys, tty):
         """Every command stops the display, and JSON output must stay parseable."""
