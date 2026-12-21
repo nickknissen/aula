@@ -75,21 +75,20 @@ class TerminalQRDisplay:
         self._header_lines = [*header.splitlines(), ""] if header else []
         self._part_label = part_label
         self._done_message = done_message
+        #: The pair on screen; empty when nothing is shown.
         self._frames: list[str] = []
-        self._generation = 0
-        self._printed_generation = 0
         self._task: asyncio.Task[None] | None = None
         self._drawn_lines = 0
 
     def show(self, qr1: qrcode.QRCode, qr2: qrcode.QRCode) -> None:
         """Take a fresh pair of codes and keep them on screen."""
         frames = [_render_qr(qr1), _render_qr(qr2)]
-        if frames != self._frames:
-            self._frames = frames
-            self._generation += 1
+        is_new_pair = frames != self._frames
+        self._frames = frames
 
         if not _stdout_is_tty():
-            self._print_once()
+            if is_new_pair:
+                self._print()
             return
 
         if self._task is None:
@@ -97,7 +96,7 @@ class TerminalQRDisplay:
 
     def done(self) -> None:
         """The app has read the codes; retire them and say what happens next."""
-        if self._task is None and not self._drawn_lines:
+        if not self._frames:
             return
         self.stop()
         if self._done_message:
@@ -105,6 +104,7 @@ class TerminalQRDisplay:
 
     def stop(self) -> None:
         """Take the codes off the screen, whatever ended the login."""
+        self._frames = []
         if self._task is None:
             self._erase()
             return
@@ -117,11 +117,8 @@ class TerminalQRDisplay:
     def _label_lines(self, part: int) -> list[str]:
         return [self._part_label.format(part=part)] if self._part_label else []
 
-    def _print_once(self) -> None:
-        """Without a terminal to redraw, print each new pair a single time."""
-        if self._printed_generation == self._generation:
-            return
-        self._printed_generation = self._generation
+    def _print(self) -> None:
+        """Without a terminal to redraw, print the pair as plain lines."""
         if self._header:
             click.echo(self._header)
         for part, frame in enumerate(self._frames, 1):
