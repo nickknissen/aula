@@ -26,6 +26,7 @@ from aula.http import (
     HttpResponse,
 )
 from aula.http_httpx import HttpxHttpClient
+from aula.models.unconfirmed import UnconfirmedKind, UnconfirmedShape, collect_unconfirmed
 from tests.fakes import FakeHttpClient, Request, http_status, ok, rejected
 
 PROFILES = "profiles.getProfilesByLogin"
@@ -567,6 +568,35 @@ class TestGetMessagesForThread:
         messages = await client.get_messages_for_thread("t1", limit=5)
         assert len(messages) == 1
         assert messages[0].id == "m2"
+
+    @pytest.mark.asyncio
+    async def test_unknown_message_type_is_reported_without_its_text(self, client, http):
+        http.aula(
+            THREAD_MESSAGES,
+            ok(
+                {
+                    "messages": [
+                        {"id": "m1", "messageType": "SystemMessage", "text": "Barn Et"},
+                        {"id": "m2", "messageType": "RecipientsAdded"},
+                        {"id": "m3", "messageType": "Message", "text": {"html": "<p>Hej</p>"}},
+                    ]
+                }
+            ),
+        )
+
+        with collect_unconfirmed() as found:
+            await client.get_messages_for_thread("t1", limit=5)
+
+        assert found == [
+            UnconfirmedShape(
+                kind=UnconfirmedKind.MESSAGE_TYPE,
+                sample={
+                    "id": "<text, 2 characters>",
+                    "messageType": "SystemMessage",
+                    "text": "<text, 7 characters>",
+                },
+            )
+        ]
 
     @pytest.mark.asyncio
     async def test_limit_respected(self, client, http):

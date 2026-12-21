@@ -2,14 +2,11 @@ import dataclasses
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..utils.diagnostics import credential_logger
 from .base import AulaDataClass
 from .institution_profile import InstitutionProfile
 from .main_group import MainGroup
 from .presence import PresenceState
 from .presence_location import PresenceLocation
-
-_LOGGER = credential_logger(__name__)
 
 # Sleep intervals from the API are dicts with string keys (e.g. start/end times).
 # The exact shape is undocumented, so we use dict[str, str] as the best known type.
@@ -38,21 +35,13 @@ class DailyOverview(AulaDataClass):
 
     @classmethod
     def from_dict(cls, raw_data: dict[str, Any]) -> DailyOverview:
-        status_value = raw_data.get("status")
-        presence_status = None
-        if status_value is not None:
-            try:
-                presence_status = PresenceState(status_value)
-            except ValueError:
-                _LOGGER.warning("Unknown presence status value received: %s", status_value)
-
         inst_data = raw_data.get("institutionProfile")
         mg_data = raw_data.get("mainGroup")
 
         return cls(
             _raw=raw_data,
             id=raw_data.get("id"),
-            status=presence_status,
+            status=PresenceState.read(raw_data.get("status")),
             location=PresenceLocation.parse(raw_data.get("location")),
             sleep_intervals=raw_data.get("sleepIntervals", []),
             check_in_time=raw_data.get("checkInTime"),
