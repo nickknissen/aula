@@ -1330,6 +1330,68 @@ class TestWidgetsClientMalformedResponses:
 
         assert found == []
 
+    async def _mu_tasks(self, client):
+        return await client.widgets.get_mu_tasks(
+            widget_id=WIDGET_MIN_UDDANNELSE_TASKS,
+            child_filter=["child-1"],
+            institution_filter=["inst-1"],
+            week="2026-W09",
+            session_uuid="session-1",
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [None, [{"id": "task-1"}], "Barn Et"])
+    async def test_mu_tasks_body_that_is_not_an_object_is_reported_as_empty(
+        self, client, http, caplog, body
+    ):
+        """It used to raise AttributeError, which callers read as an unexpected error."""
+        http.route(f"{MIN_UDDANNELSE_API}/opgaveliste", HttpResponse(200, body))
+
+        with collect_unconfirmed() as found:
+            tasks = await self._mu_tasks(client)
+
+        assert tasks == []
+        assert "MinUddannelse tasks returned no readable data" in caplog.text
+        assert [shape.kind for shape in found] == [UnconfirmedKind.WIDGET_BODY]
+
+    @pytest.mark.asyncio
+    async def test_mu_task_that_fails_to_parse_is_skipped(self, client, http, caplog):
+        """A task without an id used to raise KeyError and lose the whole list."""
+        http.route(
+            f"{MIN_UDDANNELSE_API}/opgaveliste",
+            HttpResponse(200, {"opgaver": [{"title": "No id"}, {"id": "task-2"}]}),
+        )
+
+        tasks = await self._mu_tasks(client)
+
+        assert [task.id for task in tasks] == ["task-2"]
+        assert "Skipping MinUddannelse tasks record (KeyError)" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_mu_weekly_letter_person_that_fails_to_parse_is_skipped(self, client, http):
+        http.route(
+            f"{MIN_UDDANNELSE_API}/ugebrev",
+            HttpResponse(
+                200,
+                {
+                    "personer": [
+                        {"id": 1, "navn": "Barn Et", "institutioner": ["Skole Et"]},
+                        {"id": 2, "navn": "Barn To", "institutioner": []},
+                    ]
+                },
+            ),
+        )
+
+        persons = await client.widgets.get_ugeplan(
+            widget_id=WIDGET_MIN_UDDANNELSE_UGEPLAN,
+            child_filter=["child-1"],
+            institution_filter=["inst-1"],
+            week="2026-W09",
+            session_uuid="session-1",
+        )
+
+        assert [person.id for person in persons] == [2]
+
     @pytest.mark.asyncio
     async def test_meebook_weekplan_returns_empty_on_unparseable_body(self, client, http):
         # http_httpx sets data to None when the body is not valid JSON.
