@@ -2,7 +2,7 @@ import asyncio
 import base64
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 from urllib.parse import urljoin
@@ -52,7 +52,12 @@ from ..models import (
 )
 from ..models.unconfirmed import UnconfirmedKind, report_unconfirmed, shareable
 from ..utils.dates import aula_today
-from ..utils.diagnostics import compact_payload_for_log, credential_logger, describe_payload
+from ..utils.diagnostics import (
+    compact_payload_for_log,
+    credential_logger,
+    describe_payload,
+    warn_skipped,
+)
 from ..utils.week import monday_of_week
 from ._sso import MAX_SAML_HOPS, SSO_HEADERS, find_saml_form
 from ._transport import ProviderTransport
@@ -124,6 +129,8 @@ class _EasyIQContext:
 
 # Enough of an unreadable body to identify it, not enough to fill a log file.
 _BODY_LOG_LIMIT = 300
+# What a model's from_dict raises on a record in a shape it does not expect.
+_RECORD_ERRORS = (KeyError, TypeError, ValueError, AttributeError)
 
 
 def _as_list(data: Any, provider: str) -> list[Any]:
@@ -153,6 +160,25 @@ def _as_list(data: Any, provider: str) -> list[Any]:
         )
         _report_widget_body(provider, [item for item in data if not isinstance(item, dict)])
     return items
+
+
+def _parse_widget_records[T](
+    body: Any, key: str, parse: Callable[[dict[str, Any]], T], source: str
+) -> list[T]:
+    """Parse the records under ``key`` in a provider's object, skipping the ones that fail.
+
+    A body that is not an object is logged and reported, and reads as no records.
+    """
+    if not isinstance(body, dict):
+        _log_unreadable_body(source, body)
+        return []
+    records: list[T] = []
+    for item in _as_list(body.get(key) or [], source):
+        try:
+            records.append(parse(item))
+        except _RECORD_ERRORS as e:
+            warn_skipped(_LOGGER, f"{source} record", item, e)
+    return records
 
 
 def _report_widget_body(source: str, payload: Any) -> None:
@@ -549,7 +575,7 @@ class AulaWidgetsClient:
             params=params,
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
         )
-        return [MUTask.from_dict(o) for o in body.get("opgaver", [])]
+        return _parse_widget_records(body, "opgaver", MUTask.from_dict, "MinUddannelse tasks")
 
     async def get_ugeplan(
         self,
@@ -578,7 +604,9 @@ class AulaWidgetsClient:
             params=params,
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
         )
-        return [MUWeeklyPerson.from_dict(p) for p in body.get("personer", [])]
+        return _parse_widget_records(
+            body, "personer", MUWeeklyPerson.from_dict, "MinUddannelse weekly letters"
+        )
 
     def easyiq_headers(self, context: _EasyIQContext) -> dict[str, str]:
         """Headers the EasyIQ portal expects from its embedded widgets.
