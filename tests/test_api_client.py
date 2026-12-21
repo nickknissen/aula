@@ -2739,6 +2739,34 @@ class TestGetSecureDocuments:
         assert [d.id for d in documents] == [1, 2, 3]
         assert [r.json["index"] for r in http.calls(SECURE_DOCUMENTS)] == [0, 2]
 
+    @pytest.mark.asyncio
+    async def test_a_repeated_page_ends_the_read(self, client, http, caplog):
+        http.aula(
+            SECURE_DOCUMENTS,
+            self._page([1, 2], True),
+            self._page([1, 2], True),
+            self._page([], False),
+        )
+
+        documents = await client.get_secure_documents([1000001], page_size=2)
+
+        assert [d.id for d in documents] == [1, 2]
+        assert len(http.calls(SECURE_DOCUMENTS)) == 2
+        assert "no_progress" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_stops_after_max_pages(self, client, http, monkeypatch):
+        monkeypatch.setattr("aula.api_client.MAX_PAGES", 3)
+        http.aula(
+            SECURE_DOCUMENTS,
+            *(self._page([i], True) for i in range(1, 6)),
+            self._page([6], False),
+        )
+
+        documents = await client.get_secure_documents([1000001], page_size=1)
+
+        assert [d.id for d in documents] == [1, 2, 3]
+
 
 class TestGetCommonFiles:
     @pytest.fixture
@@ -2772,6 +2800,15 @@ class TestGetCommonFiles:
 
         assert [f.id for f in files] == [1, 2, 3]
         assert [r.query["index"] for r in http.calls(COMMON_FILES)] == ["0", "2"]
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_page_ends_the_read(self, client, http):
+        http.aula(COMMON_FILES, self._page([1, 2], 6), self._page([1, 2], 6), self._page([], 6))
+
+        files = await client.get_common_files(["G90001"], page_size=2)
+
+        assert [f.id for f in files] == [1, 2]
+        assert len(http.calls(COMMON_FILES)) == 2
 
     @pytest.mark.asyncio
     async def test_stops_when_a_page_comes_back_empty(self, client, http):
