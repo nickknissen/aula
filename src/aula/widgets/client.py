@@ -685,7 +685,14 @@ class AulaWidgetsClient:
             _LOGGER.info("EasyIQ session bootstrap failed (%s); falling back to guessing", e)
             return
 
-        self._easyiq_session_ready = True
+        try:
+            await self._read_easyiq_children(session, body)
+        finally:
+            # Set only now: callers that skip the lock must not see a half-read portal.
+            self._easyiq_session_ready = True
+
+    async def _read_easyiq_children(self, session: _EasyIQContext, body: dict[str, Any]) -> None:
+        """Keep the parent's loginId and learn each child's EasyIQ ID from GetChildren."""
         login_id = body.get("loginid")
         if login_id not in (None, ""):
             # The parent's loginId. The real client stores it once and reuses

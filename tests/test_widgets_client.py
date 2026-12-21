@@ -86,6 +86,22 @@ class _InterleavingHttpClient(FakeHttpClient):
         return await super().request(method, url, **kwargs)
 
 
+class _HoldingHttpClient(FakeHttpClient):
+    """Holds requests to ``held_url`` until ``release`` is set."""
+
+    def __init__(self, held_url: str) -> None:
+        super().__init__()
+        self.held_url = held_url
+        self.holding = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def request(self, method, url, **kwargs):
+        if url.startswith(self.held_url):
+            self.holding.set()
+            await self.release.wait()
+        return await super().request(method, url, **kwargs)
+
+
 @pytest.fixture
 def http():
     return FakeHttpClient()
@@ -438,6 +454,41 @@ class TestWidgetsClient:
 
         assert len(http.requests_to(EASYIQ_AUTHENTICATE_URL)) == 1
         assert client.widgets.resolve_easyiq_child_id("barn0003") == "9001"
+
+    @pytest.mark.asyncio
+    async def test_a_caller_arriving_mid_bootstrap_waits_for_the_children(self):
+        http = _HoldingHttpClient(EASYIQ_CHILDREN_URL)
+        client = _aula_client(http)
+        http.route(EASYIQ_AUTHENTICATE_URL, HttpResponse(200, None))
+        http.route(
+            EASYIQ_CHILDREN_URL,
+            HttpResponse(200, {"Children": [{"Id": "9001", "Login": "barn0003"}]}),
+        )
+        args = (["inst-1"], "guardian-1", ["barn0003", "barn0004"], WIDGET_EASYIQ_HOMEWORK)
+
+        first = asyncio.create_task(client.widgets.ensure_easyiq_session(*args))
+        await http.holding.wait()
+        second = asyncio.create_task(client.widgets.ensure_easyiq_session(*args))
+        await asyncio.sleep(0)
+        waited = not second.done()
+        http.release.set()
+        await asyncio.gather(first, second)
+
+        assert waited
+        assert client.widgets.resolve_easyiq_child_id("barn0003") == "9001"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_children_lookup_is_not_retried(self, unbootstrapped_client, http):
+        client = unbootstrapped_client
+        http.route(EASYIQ_AUTHENTICATE_URL, HttpResponse(200, None))
+        http.route(EASYIQ_CHILDREN_URL, HttpResponse(500))
+        args = (["inst-1"], "guardian-1", ["barn0003"], WIDGET_EASYIQ_HOMEWORK)
+
+        await client.widgets.ensure_easyiq_session(*args)
+        await client.widgets.ensure_easyiq_session(*args)
+
+        assert len(http.requests_to(EASYIQ_AUTHENTICATE_URL)) == 1
+        assert len(http.requests_to(EASYIQ_CHILDREN_URL)) == 1
 
     @pytest.mark.asyncio
     async def test_a_failed_bootstrap_leaves_the_guessing_fallback(
