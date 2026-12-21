@@ -63,5 +63,8 @@ from .profile_master_data import ProfileMasterData as ProfileMasterData
 from .sfoweb_child import SfoWebChild as SfoWebChild
 from .sfoweb_status import SfoWebState as SfoWebState
 from .sfoweb_status import SfoWebStatus as SfoWebStatus
+from .unconfirmed import UnconfirmedKind as UnconfirmedKind
+from .unconfirmed import UnconfirmedShape as UnconfirmedShape
+from .unconfirmed import collect_unconfirmed as collect_unconfirmed
 from .vacation_registration import VacationRegistration as VacationRegistration
 from .widget import WidgetConfiguration as WidgetConfiguration

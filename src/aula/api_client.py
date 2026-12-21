@@ -81,6 +81,12 @@ from .models import (
 from .models.child import CUSTODY_KEY
 from .models.meeting_booking import MEETING_TYPES, meeting_bookings, replace_booked_meetings
 from .models.pagination import PaginationResult
+from .models.unconfirmed import (
+    UnconfirmedKind,
+    payload_shape,
+    report_unconfirmed,
+    shareable_code,
+)
 from .utils.dates import aula_today
 from .utils.diagnostics import compact_payload_for_log, credential_logger
 from .utils.mapping import get_in
@@ -235,6 +241,17 @@ def _parse_records[T](
     return parsed
 
 
+def _report_unknown_message_type(message: dict[str, Any]) -> None:
+    """Report a thread entry whose ``messageType`` the client does not know."""
+    message_type = message.get("messageType")
+    if message_type in _KNOWN_MESSAGE_TYPES:
+        return
+    report_unconfirmed(
+        UnconfirmedKind.MESSAGE_TYPE,
+        {"messageType": shareable_code(message_type), "shape": payload_shape(message)},
+    )
+
+
 def _take_custody_from_context(children: list[Child], institutions: list[dict[str, Any]]) -> None:
     """Replace the custody flag of ``children`` with the one in ``getProfileContext``.
 
@@ -341,6 +358,8 @@ def _spare_time_request(activity: SpareTimeActivity | None) -> dict[str, str] | 
 
 # Message types Aula's web client accepts as the target of a read marker.
 _MARKABLE_MESSAGE_TYPES = ("Message", "MessageEdited", "MessageDeleted", "AutoReply")
+# Every message type a thread is known to hold; any other is reported as unconfirmed.
+_KNOWN_MESSAGE_TYPES = frozenset({*_MARKABLE_MESSAGE_TYPES, "RecipientsAdded", "RecipientsRemoved"})
 # Upper bound on pages read while looking for a message in one thread.
 _MAX_THREAD_PAGES = 50
 
@@ -1414,6 +1433,7 @@ class AulaApiClient:
         )
 
         for msg_dict in skipped.objects(raw_messages):
+            _report_unknown_message_type(msg_dict)
             if msg_dict.get("messageType") in ("Message", "MessageEdited"):
                 try:
                     messages.append(Message.from_dict(msg_dict))

@@ -10,6 +10,7 @@ from aula.models.presence import (
     PresenceState,
     RepeatPattern,
 )
+from aula.models.unconfirmed import UnconfirmedKind, UnconfirmedShape, collect_unconfirmed
 
 
 def test_presence_state_values():
@@ -62,6 +63,29 @@ def test_presence_state_from_value():
     state = PresenceState(3)
     assert state == PresenceState.PRESENT
     assert state.name == "PRESENT"
+
+
+def test_presence_state_read_known_value_reports_nothing():
+    with collect_unconfirmed() as found:
+        assert PresenceState.read(3) is PresenceState.PRESENT
+        assert PresenceState.read(None) is None
+
+    assert found == []
+
+
+def test_presence_state_read_unknown_value_is_none_and_reported():
+    with collect_unconfirmed() as found:
+        assert PresenceState.read(11) is None
+
+    assert found == [UnconfirmedShape(kind=UnconfirmedKind.PRESENCE_STATUS, sample={"status": 11})]
+
+
+def test_presence_state_read_reports_not_arrived():
+    """Only the mobile app's enum has it; the web API has never been seen sending it."""
+    with collect_unconfirmed() as found:
+        assert PresenceState.read(9) is PresenceState.NOT_ARRIVED
+
+    assert [shape.sample for shape in found] == [{"status": 9}]
 
 
 def test_presence_state_display_name_property():

@@ -1,4 +1,12 @@
+from __future__ import annotations
+
 from enum import Enum
+from typing import Any
+
+from ..utils.diagnostics import credential_logger
+from .unconfirmed import UnconfirmedKind, report_unconfirmed, shareable_code
+
+_LOGGER = credential_logger(__name__)
 
 _DISPLAY_NAMES: dict[int, tuple[str, str]] = {
     0: ("Not Present", "Ikke kommet"),
@@ -40,6 +48,21 @@ class PresenceState(Enum):
     PHYSICAL_PLACEMENT = 7
     CHECKED_OUT = 8
     NOT_ARRIVED = 9
+
+    @classmethod
+    def read(cls, value: Any) -> PresenceState | None:
+        """Return the state Aula sent as ``value``, or ``None`` when it is missing or unknown."""
+        if value is None:
+            return None
+        try:
+            state = cls(value)
+        except ValueError:
+            _LOGGER.warning("Unknown presence status value: %s", value)
+            report_unconfirmed(UnconfirmedKind.PRESENCE_STATUS, {"status": shareable_code(value)})
+            return None
+        if state is cls.NOT_ARRIVED:
+            report_unconfirmed(UnconfirmedKind.PRESENCE_STATUS, {"status": state.value})
+        return state
 
     @property
     def display_name(self) -> str:

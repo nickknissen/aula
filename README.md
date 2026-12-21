@@ -132,6 +132,22 @@ Use the `client.widgets.*` namespace for widget calls (for example: `get_mu_task
 
 Legacy direct widget methods on `AulaApiClient` are deprecated and will be removed in a future release. Migrate to `client.widgets.<method>(...)`.
 
+### Unconfirmed shapes
+
+Some values the client reads have never been seen from a live account, such as an unknown presence status or a provider body with none of the expected data. The client reports these to the innermost `collect_unconfirmed()` block:
+
+```python
+from aula import collect_unconfirmed
+
+with collect_unconfirmed() as found:
+    overview = await client.get_daily_overview(child_id)
+
+for shape in found:
+    print(shape.kind, shape.sample)  # e.g. presence_status {'status': 11}
+```
+
+A sample is safe to share in a bug report. It keeps the key names and, at most, the one value that was unexpected; every other value becomes its type name. Outside a block nothing is collected. The kinds are listed in `UnconfirmedKind`.
+
 ## Authentication
 
 ### What You Need

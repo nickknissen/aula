@@ -29,19 +29,11 @@ class PresenceRegistration(AulaDataClass):
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PresenceRegistration:
-        status_value = data.get("status")
-        presence_status = None
-        if status_value is not None:
-            try:
-                presence_status = PresenceState(status_value)
-            except ValueError:
-                _LOGGER.warning("Unknown presence status value: %s", status_value)
-
         return cls(
             _raw=data,
             id=data.get("id"),
             institution_profile_id=data.get("institutionProfileId"),
-            status=presence_status,
+            status=PresenceState.read(data.get("status")),
             date=data.get("date"),
             entry_time=data.get("entryTime"),
             exit_time=data.get("exitTime"),
@@ -69,20 +61,12 @@ class PresenceRegistrationDetail(AulaDataClass):
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PresenceRegistrationDetail:
-        status_value = data.get("status")
-        presence_status = None
-        if status_value is not None:
-            try:
-                presence_status = PresenceState(status_value)
-            except ValueError:
-                _LOGGER.warning("Unknown presence status value: %s", status_value)
-
         return cls(
             _raw=data,
             id=data.get("id"),
             child_name=data.get("childName"),
             institution_profile_id=data.get("institutionProfileId"),
-            status=presence_status,
+            status=PresenceState.read(data.get("status")),
             date=data.get("date"),
             entry_time=data.get("entryTime"),
             exit_time=data.get("exitTime"),
@@ -105,13 +89,7 @@ class ChildPresenceState(AulaDataClass):
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ChildPresenceState:
         # The API uses "state" (not "status") at the top level
-        status_value = data.get("state", data.get("status"))
-        presence_status = None
-        if status_value is not None:
-            try:
-                presence_status = PresenceState(status_value)
-            except ValueError:
-                _LOGGER.warning("Unknown presence status value: %s", status_value)
+        presence_status = PresenceState.read(data.get("state", data.get("status")))
 
         # Profile ID and name are nested inside uniStudent
         uni_student = data.get("uniStudent") or {}

@@ -29,6 +29,7 @@ from aula.const import (
     WIDGET_MIN_UDDANNELSE_UGEPLAN,
 )
 from aula.http import AulaLoginRequiredError, AulaNotFoundError, AulaServerError, HttpResponse
+from aula.models.unconfirmed import UnconfirmedKind, UnconfirmedShape, collect_unconfirmed
 from aula.widgets import (
     EasyIQChildNotInPortal,
     EasyIQChildrenUnidentified,
@@ -758,6 +759,30 @@ class TestWidgetsClient:
         assert "ErrorDescription" in caplog.text
 
     @pytest.mark.asyncio
+    async def test_weekplaninfo_without_an_envelope_is_reported_by_shape(self, client, http):
+        http.route(
+            EASYIQ_WEEKPLANINFO_URL,
+            HttpResponse(200, {"ErrorCode": "1", "ErrorDescription": "Not licensed"}),
+        )
+        http.route(EASYIQ_CALENDAR_URL, HttpResponse(200, [{"itemType": 8, "courses": "Idræt"}]))
+
+        with collect_unconfirmed() as found:
+            await client.widgets.get_easyiq_weekplan(
+                "2026-W09",
+                "guardian-1",
+                ["inst-1"],
+                "child-user-1",
+                child_profile_id="4242",
+            )
+
+        assert [shape.sample for shape in found] == [
+            {
+                "source": "EasyIQ weekplaninfo",
+                "shape": {"ErrorCode": "str", "ErrorDescription": "str"},
+            }
+        ]
+
+    @pytest.mark.asyncio
     async def test_weekplaninfo_stays_quiet_on_an_explicit_null_envelope(
         self, client, http, caplog
     ):
@@ -1198,6 +1223,56 @@ class TestWidgetsClientMalformedResponses:
 
         assert [plan.name for plan in plans] == ["Child"]
         assert "Meebook weekplan returned 2 non-dict item(s)" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_error_object_is_reported_by_shape(self, client, http):
+        http.route(MEEBOOK_URL, HttpResponse(200, {"message": "Barn Et is not enrolled"}))
+
+        with collect_unconfirmed() as found:
+            await client.widgets.get_meebook_weekplan(
+                child_filter=["child-1"],
+                institution_filter=["inst-1"],
+                week="2026-W09",
+                session_uuid="session-1",
+            )
+
+        assert found == [
+            UnconfirmedShape(
+                kind=UnconfirmedKind.WIDGET_BODY,
+                sample={"source": "Meebook weekplan", "shape": {"message": "str"}},
+            )
+        ]
+
+    @pytest.mark.asyncio
+    async def test_non_dict_items_are_reported_by_shape(self, client, http):
+        http.route(MEEBOOK_URL, HttpResponse(200, [{"name": "Child"}, "Barn Et"]))
+
+        with collect_unconfirmed() as found:
+            await client.widgets.get_meebook_weekplan(
+                child_filter=["child-1"],
+                institution_filter=["inst-1"],
+                week="2026-W09",
+                session_uuid="session-1",
+            )
+
+        assert [shape.sample for shape in found] == [
+            {"source": "Meebook weekplan", "shape": ["str"]}
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_known_jwt_expiry_body_is_not_reported(self, http):
+        client = _aula_client(http, on_token_refresh=AsyncMock(return_value=None))
+        http.route(MEEBOOK_URL, HttpResponse(200, self.JWT_EXPIRED))
+
+        with collect_unconfirmed() as found:
+            await client.widgets.get_meebook_weekplan(
+                child_filter=["child-1"],
+                institution_filter=["inst-1"],
+                week="2026-W09",
+                session_uuid="session-1",
+            )
+
+        assert found == []
 
     @pytest.mark.asyncio
     async def test_meebook_weekplan_returns_empty_on_unparseable_body(self, client, http):

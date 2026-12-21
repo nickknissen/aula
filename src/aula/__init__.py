@@ -43,7 +43,10 @@ from .models import (
     PresenceState,
     Profile,
     RepeatPattern,
+    UnconfirmedKind,
+    UnconfirmedShape,
     WidgetConfiguration,
+    collect_unconfirmed,
 )
 from .token_storage import FileTokenStorage, TokenStorage
 from .utils.qr import TerminalQRDisplay
@@ -90,5 +93,8 @@ __all__ = [
     "AttachmentMedia",
     "PresenceState",
     "RepeatPattern",
+    "UnconfirmedKind",
+    "UnconfirmedShape",
+    "collect_unconfirmed",
     "__version__",
 ]
