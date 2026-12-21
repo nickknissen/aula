@@ -80,7 +80,7 @@ from .models import (
 )
 from .models.child import CUSTODY_KEY
 from .models.meeting_booking import MEETING_TYPES, meeting_bookings, replace_booked_meetings
-from .models.pagination import PaginationResult
+from .models.pagination import PaginationResult, TerminationReason
 from .models.unconfirmed import UnconfirmedKind, report_unconfirmed, shareable
 from .utils.dates import aula_today
 from .utils.diagnostics import compact_payload_for_log, credential_logger
@@ -2502,35 +2502,33 @@ class AulaApiClient:
         Pass the user's own institution profile IDs. Aula answers 403 when a
         child's institution profile ID is included.
         """
-        result: list[SecureDocument] = []
-        skipped = _SkippedRecords("secure document")
-        seen = 0
-        while True:
+        state = PaginationState()
+        requested = 0
+        reason: TerminationReason = "max_pages"
+        for _page in range(MAX_PAGES):
             resp = await self._aula_call(
                 "documents.getSecureDocuments",
                 http="post",
                 json={
-                    "index": seen,
+                    "index": requested,
                     "limit": page_size,
                     "filterInstitutionProfileIds": institution_profile_ids,
                 },
             )
             data = _response_data_object(resp)
             batch = _as_list(data.get("documents"), "data.documents", resp.status_code)
-            if not batch:
+            requested += len(batch)
+            if not batch or not state.add(batch):
+                reason = "exhausted" if not batch else "no_progress"
                 break
-
-            seen += len(batch)
-            for item in skipped.objects(batch):
-                try:
-                    result.append(SecureDocument.from_dict(item))
-                except _RECORD_ERRORS as e:
-                    skipped.add(e, item)
-
             if not data.get("moreDocumentsExists"):
+                reason = "exhausted"
                 break
-        skipped.raise_if_none_parsed(result, resp.status_code)
-        return result
+        result = state.result(reason)
+        self._warn_incomplete("get_secure_documents", result)
+        return _parse_records(
+            result.items, SecureDocument.from_dict, "secure document", resp.status_code
+        )
 
     async def get_common_files(
         self, institution_codes: list[str], page_size: int = 20
@@ -2542,31 +2540,31 @@ class AulaApiClient:
         if not institution_codes:
             return []
 
-        result: list[CommonFile] = []
-        skipped = _SkippedRecords("common file")
-        seen = 0
-        while True:
+        state = PaginationState()
+        requested = 0
+        reason: TerminationReason = "max_pages"
+        for _page in range(MAX_PAGES):
             resp = await self._aula_call(
                 "commonFiles.getCommonFiles",
-                params={"index": seen, "limit": page_size, "institutionCodes[]": institution_codes},
+                params={
+                    "index": requested,
+                    "limit": page_size,
+                    "institutionCodes[]": institution_codes,
+                },
             )
             data = _response_data_object(resp)
             batch = _as_list(data.get("commonFiles"), "data.commonFiles", resp.status_code)
             total = data.get("totalAmount")
-            if not batch:
+            requested += len(batch)
+            if not batch or not state.add(batch):
+                reason = "exhausted" if not batch else "no_progress"
                 break
-
-            seen += len(batch)
-            for item in skipped.objects(batch):
-                try:
-                    result.append(CommonFile.from_dict(item))
-                except _RECORD_ERRORS as e:
-                    skipped.add(e, item)
-
-            if not isinstance(total, int) or seen >= total:
+            if not isinstance(total, int) or requested >= total:
+                reason = "exhausted"
                 break
-        skipped.raise_if_none_parsed(result, resp.status_code)
-        return result
+        result = state.result(reason)
+        self._warn_incomplete("get_common_files", result)
+        return _parse_records(result.items, CommonFile.from_dict, "common file", resp.status_code)
 
     async def get_vacation_registrations(self, child_ids: list[int]) -> list[VacationRegistration]:
         """Fetch vacation registrations for the given children.
