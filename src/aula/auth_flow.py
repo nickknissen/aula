@@ -10,6 +10,7 @@ Provides two entry points:
 """
 
 import copy
+import functools
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -371,13 +372,13 @@ async def authenticate_and_create_client(
             starting a MitID login.
         private_organisation: Log in through "MitID for privat organisation".
     """
-    token_data = await authenticate(
+    log_in = functools.partial(
+        authenticate,
         mitid_username,
         token_storage,
         on_qr_codes,
         on_login_required,
         httpx_client,
-        force_login=force_login,
         on_identity_selected=on_identity_selected,
         auth_method=auth_method,
         on_token_digits=on_token_digits,
@@ -387,6 +388,7 @@ async def authenticate_and_create_client(
         allow_login=allow_login,
         private_organisation=private_organisation,
     )
+    token_data = await log_in(force_login=force_login)
     try:
         return await create_client(token_data, token_storage=token_storage)
     except AulaRefreshTokenConflictError:
@@ -402,20 +404,7 @@ async def authenticate_and_create_client(
             "Cached session cookies were rejected (%s); retrying with fresh MitID login",
             err,
         )
-        fresh_token_data = await authenticate(
-            mitid_username,
-            token_storage,
-            on_qr_codes,
-            on_login_required,
-            httpx_client,
-            force_login=True,
-            on_identity_selected=on_identity_selected,
-            auth_method=auth_method,
-            on_token_digits=on_token_digits,
-            on_password=on_password,
-            on_otp_code=on_otp_code,
-            on_qr_done=on_qr_done,
-        )
+        fresh_token_data = await log_in(force_login=True)
         return await create_client(fresh_token_data, token_storage=token_storage)
 
 
