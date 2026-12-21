@@ -246,6 +246,7 @@ class TestUpdatePresence:
                     },
                 },
                 "comment": "",
+                "spareTimeActivity": None,
                 "repeatPattern": "never",
                 "expiresAt": "2027-06-30T00:00:00+00:00",
             }
@@ -297,6 +298,7 @@ class TestUpdatePresence:
                 "pickup": {"entryTime": "07:45", "exitTime": "14:00", "exitWith": "Værge Et (Far)"},
             },
             "comment": "Svømning",
+            "spareTimeActivity": None,
             "repeatPattern": "weekly",
             "expiresAt": "2027-06-30T00:00:00+00:00",
             "id": 555,
@@ -342,6 +344,22 @@ class TestUpdatePresence:
         sent = self._send(http, presence_client, "--exit-time", "14:00", "--comment", "")
 
         assert sent["comment"] == ""
+
+    def test_keeps_the_saved_spare_time_activity(self, http, presence_client):
+        self._saved_day(
+            presence_client,
+            entryTime="08:00:00",
+            exitTime="14:00:00",
+            spareTimeActivity={"startTime": "14:00:00", "endTime": "15:00:00", "comment": "Kor"},
+        )
+
+        sent = self._send(http, presence_client, "--exit-time", "14:00")
+
+        assert sent["spareTimeActivity"] == {
+            "startDate": "14:00",
+            "endDate": "15:00",
+            "comment": "Kor",
+        }
 
     def test_a_child_who_goes_home_alone_still_does(self, http, presence_client):
         self._saved_day(

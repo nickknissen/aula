@@ -13,6 +13,7 @@ from ..models import (
     DailyOverview,
     DayTemplate,
     Profile,
+    SpareTimeActivity,
 )
 from ..utils.diagnostics import credential_logger
 from ..utils.json import to_json
@@ -214,6 +215,7 @@ class CurrentPlan:
     activity_type: ActivityType = ActivityType.PICKED_UP_BY
     #: The latest time a child who goes home alone may leave.
     self_decider_end_time: str | None = None
+    spare_time_activity: SpareTimeActivity | None = None
 
     def activity_for(self, *, new_pickup_person: bool) -> ActivityType:
         """How the child goes home after the update.
@@ -301,6 +303,7 @@ def current_plan(now: PresenceNow, child_id: int) -> CurrentPlan:
         comment=tmpl.comment if tmpl else (ov.comment if ov else None),
         activity_type=_known_activity(tmpl.activity_type if tmpl else None),
         self_decider_end_time=tmpl.self_decider_end_time if tmpl else None,
+        spare_time_activity=tmpl.spare_time_activity if tmpl else None,
     )
 
 
@@ -599,6 +602,7 @@ async def update_presence(
                     self_decider_end_time=plan.self_decider_end(final_exit)
                     if activity is ActivityType.SELF_DECIDER
                     else None,
+                    spare_time_activity=plan.spare_time_activity,
                 )
                 echo(f"  ✓ {c.name}")
                 success_count += 1
