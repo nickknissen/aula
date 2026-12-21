@@ -3899,6 +3899,106 @@ class TestUpdatePresenceTemplate:
 
         assert self._payload(http)["spareTimeActivity"] is None
 
+    async def _write(self, client, **kwargs):
+        await client.update_presence_template(
+            institution_profile_id=10,
+            by_date=date(2027, 1, 14),
+            entry_time="08:00",
+            exit_time="14:00",
+            **kwargs,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_single_day_has_no_end(self, client, http):
+        """The app sends no end for one day, also inside a repeating plan."""
+        await self._write(client, expires_at="2027-06-30T00:00:00+00:00")
+
+        payload = self._payload(http)
+        assert payload["repeatPattern"] == "never"
+        assert payload["expiresAt"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_repeat_without_an_end_runs_on(self, client, http):
+        await self._write(client, repeat_pattern="Weekly")
+
+        payload = self._payload(http)
+        assert payload["repeatPattern"] == "weekly"
+        assert payload["expiresAt"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_repeat_ends_where_asked(self, client, http):
+        await self._write(
+            client, repeat_pattern="Every2Weeks", expires_at="2027-03-31T00:00:00+00:00"
+        )
+
+        payload = self._payload(http)
+        assert payload["repeatPattern"] == "every_2_weeks"
+        assert payload["expiresAt"] == "2027-03-31T00:00:00+00:00"
+
+
+class TestOverlappingPresenceTemplates:
+    METHOD = "presence.getOverlappingPresenceTemplates"
+
+    @pytest.mark.asyncio
+    async def test_asks_for_the_period_and_pattern(self):
+        http = FakeHttpClient()
+        http.aula(self.METHOD, ok({"startDate": "2027-01-14", "endDate": "2027-06-29"}))
+
+        period = await AulaApiClient(http).get_overlapping_presence_templates(
+            10, date(2027, 1, 14), date(2027, 3, 31), "Every2Weeks"
+        )
+
+        [call] = http.calls(self.METHOD)
+        assert call.query == {
+            "method": self.METHOD,
+            "institutionProfileId": "10",
+            "startDate": "2027-01-14",
+            "endDate": "2027-03-31",
+            "repeatPattern": "every_2_weeks",
+        }
+        assert period is not None
+        assert (period.start_date, period.end_date) == ("2027-01-14", "2027-06-29")
+
+    @pytest.mark.asyncio
+    async def test_a_plan_without_an_end_overlaps_with_no_end(self):
+        http = FakeHttpClient()
+        http.aula(self.METHOD, ok({"startDate": "2027-01-14", "endDate": ""}))
+
+        period = await AulaApiClient(http).get_overlapping_presence_templates(
+            10, date(2027, 1, 14), None, "Weekly"
+        )
+
+        [call] = http.calls(self.METHOD)
+        assert "endDate" not in call.query
+        assert period is not None
+        assert period.end_date is None
+
+    @pytest.mark.asyncio
+    async def test_nothing_overlaps(self):
+        http = FakeHttpClient()
+        http.aula(self.METHOD, ok(None))
+
+        period = await AulaApiClient(http).get_overlapping_presence_templates(
+            10, date(2027, 1, 16), None, "Weekly"
+        )
+
+        assert period is None
+
+
+class TestDeleteRepeatingPresenceTemplate:
+    METHOD = "presence.deleteRepeatingPresenceTemplate"
+
+    @pytest.mark.asyncio
+    async def test_ends_the_plan_from_a_day(self):
+        http = FakeHttpClient()
+        http.aula(self.METHOD, ok(True))
+
+        await AulaApiClient(http).delete_repeating_presence_template(555, date(2027, 1, 14))
+
+        [call] = http.calls(self.METHOD)
+        assert call.method == "post"
+        assert call.json == {"presentTemplateId": 555, "deleteFromDay": "2027-01-14"}
+
 
 class TestUpdatePresenceStatus:
     """Tests for AulaApiClient.update_presence_status method."""

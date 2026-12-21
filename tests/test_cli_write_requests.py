@@ -17,7 +17,7 @@ from aula.cli.presence import update_presence
 from aula.http import HttpResponse
 from aula.models import Child, Profile
 from aula.models.pickup_responsible import ChildPickupResponsibles
-from aula.models.presence_template import PresenceWeekTemplate
+from aula.models.presence_template import PresencePeriod, PresenceWeekTemplate
 from tests.cli_support import patch_get_client
 from tests.fakes import FakeHttpClient
 
@@ -213,6 +213,7 @@ class TestUpdatePresence:
             ]
         )
         client.get_presence_templates = AsyncMock(return_value=[])
+        client.get_overlapping_presence_templates = AsyncMock(return_value=None)
         http.route(f"{client.api_url}?method={self.METHOD}", OK)
         return client
 
@@ -248,7 +249,7 @@ class TestUpdatePresence:
                 "comment": "",
                 "spareTimeActivity": None,
                 "repeatPattern": "never",
-                "expiresAt": "2027-06-30T00:00:00+00:00",
+                "expiresAt": None,
             }
             for child_id in (201, 202)
         ]
@@ -300,7 +301,7 @@ class TestUpdatePresence:
             "comment": "Svømning",
             "spareTimeActivity": None,
             "repeatPattern": "weekly",
-            "expiresAt": "2027-06-30T00:00:00+00:00",
+            "expiresAt": None,
             "id": 555,
         }
 
@@ -360,6 +361,131 @@ class TestUpdatePresence:
             "endDate": "15:00",
             "comment": "Kor",
         }
+
+    SERIES = {
+        "entryTime": "08:00:00",
+        "exitTime": "14:00:00",
+        "repeatPattern": "weekly",
+        "repeatToDate": "2027-06-29T00:00:00+00:00",
+    }
+
+    def test_one_day_of_a_repeating_plan_changes_only_that_day(self, http, presence_client):
+        self._saved_day(presence_client, **self.SERIES)
+
+        sent = self._send(http, presence_client, "--exit-time", "13:00")
+
+        assert (sent["id"], sent["repeatPattern"], sent["expiresAt"]) == (555, "never", None)
+
+    def test_repeating_a_repeating_plan_keeps_its_end(self, http, presence_client):
+        self._saved_day(presence_client, **self.SERIES)
+
+        sent = self._send(http, presence_client, "--exit-time", "13:00", "--repeat", "Weekly")
+
+        assert sent["expiresAt"] == "2027-06-29T00:00:00+00:00"
+
+    def test_until_sets_a_new_end(self, http, presence_client):
+        self._saved_day(presence_client, **self.SERIES)
+
+        sent = self._send(
+            http,
+            presence_client,
+            "--repeat",
+            "Weekly",
+            "--until",
+            "2027-03-31",
+            "--exit-time",
+            "13:00",
+        )
+
+        assert sent["expiresAt"] == "2027-03-31T00:00:00+00:00"
+
+    def test_a_new_repeat_ignores_the_end_left_on_a_single_day(self, http, presence_client):
+        self._saved_day(
+            presence_client,
+            entryTime="08:00:00",
+            exitTime="14:00:00",
+            repeatPattern="never",
+            repeatToDate="2027-06-30T00:00:00+00:00",
+        )
+
+        sent = self._send(http, presence_client, "--exit-time", "13:00", "--repeat", "Weekly")
+
+        assert sent["expiresAt"] is None
+
+    def test_no_end_removes_the_end(self, http, presence_client):
+        self._saved_day(presence_client, **self.SERIES)
+
+        sent = self._send(
+            http, presence_client, "--exit-time", "13:00", "--repeat", "Weekly", "--no-end"
+        )
+
+        assert sent["expiresAt"] is None
+        presence_client.get_overlapping_presence_templates.assert_awaited_once_with(
+            201, datetime.date(2026, 12, 1), None, "Weekly"
+        )
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ("--no-end",),
+            ("--repeat", "Weekly", "--no-end", "--until", "2027-03-31"),
+        ],
+    )
+    def test_no_end_needs_a_repeat_and_no_until(self, http, presence_client, args):
+        result = _invoke(update_presence, "--child", "201", "--exit-time", "13:00", *args, "-y")
+
+        assert result.exit_code != 0
+        assert "--no-end" in result.output
+        assert _posts(http, presence_client, self.METHOD) == []
+
+    def test_until_needs_a_repeat(self, http, presence_client):
+        result = _invoke(
+            update_presence, "--child", "201", "--until", "2027-03-31", "--exit-time", "13:00", "-y"
+        )
+
+        assert result.exit_code != 0
+        assert "--until" in result.output
+        assert _posts(http, presence_client, self.METHOD) == []
+
+    @pytest.mark.parametrize(
+        ("period", "warning"),
+        [
+            (
+                PresencePeriod(start_date="2027-01-14", end_date="2027-06-29"),
+                "Replaces Barn Et's plans from 2027-01-14 to 2027-06-29.",
+            ),
+            (
+                PresencePeriod(start_date="2027-01-14"),
+                "Replaces Barn Et's plans from 2027-01-14 on, with no end.",
+            ),
+        ],
+    )
+    def test_warns_about_the_plans_a_repeat_replaces(self, http, presence_client, period, warning):
+        presence_client.get_overlapping_presence_templates = AsyncMock(return_value=period)
+
+        result = _invoke(
+            update_presence,
+            "--child",
+            "201",
+            "--date",
+            "2027-01-14",
+            "--exit-time",
+            "13:00",
+            "--repeat",
+            "Weekly",
+            "-y",
+        )
+
+        assert result.exit_code == 0, result.output
+        assert warning in result.output
+        presence_client.get_overlapping_presence_templates.assert_awaited_once_with(
+            201, datetime.date(2027, 1, 14), None, "Weekly"
+        )
+
+    def test_a_single_day_asks_nothing_about_overlaps(self, http, presence_client):
+        self._send(http, presence_client, "--exit-time", "13:00")
+
+        presence_client.get_overlapping_presence_templates.assert_not_awaited()
 
     def test_a_child_who_goes_home_alone_still_does(self, http, presence_client):
         self._saved_day(

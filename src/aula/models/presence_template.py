@@ -69,6 +69,23 @@ class DayTemplate(AulaDataClass):
 
 
 @dataclass
+class PresencePeriod(AulaDataClass):
+    """Dates as ``YYYY-MM-DD``; ``end_date`` is None for a period with no end."""
+
+    start_date: str | None = None
+    end_date: str | None = None
+    _raw: dict | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PresencePeriod:
+        return cls(
+            _raw=data,
+            start_date=data.get("startDate") or None,
+            end_date=data.get("endDate") or None,
+        )
+
+
+@dataclass
 class PresenceWeekTemplate(AulaDataClass):
     institution_profile: InstitutionProfile | None = None
     day_templates: list[DayTemplate] = field(default_factory=list)
