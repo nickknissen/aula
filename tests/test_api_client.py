@@ -3866,6 +3866,39 @@ class TestUpdatePresenceTemplate:
             "exitTime": "16:00",
         }
 
+    @pytest.mark.asyncio
+    async def test_sends_the_spare_time_activity_as_read(self, client, http):
+        """Aula reads the times back as HH:mm:ss but takes HH:mm."""
+        from aula.models import SpareTimeActivity
+
+        await client.update_presence_template(
+            institution_profile_id=10,
+            by_date=date(2026, 2, 25),
+            entry_time="08:00",
+            exit_time="14:00",
+            spare_time_activity=SpareTimeActivity(
+                start_time="14:00:00", end_time="15:00:00", comment="Svømning"
+            ),
+        )
+
+        assert self._payload(http)["spareTimeActivity"] == {
+            "startDate": "14:00",
+            "endDate": "15:00",
+            "comment": "Svømning",
+        }
+
+    @pytest.mark.asyncio
+    async def test_no_spare_time_activity_removes_it(self, client, http):
+        """Aula replaces the whole day, so leaving it out deletes it."""
+        await client.update_presence_template(
+            institution_profile_id=10,
+            by_date=date(2026, 2, 25),
+            entry_time="08:00",
+            exit_time="14:00",
+        )
+
+        assert self._payload(http)["spareTimeActivity"] is None
+
 
 class TestUpdatePresenceStatus:
     """Tests for AulaApiClient.update_presence_status method."""

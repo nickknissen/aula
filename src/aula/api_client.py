@@ -71,6 +71,7 @@ from .models import (
     Profile,
     ProfileMasterData,
     SecureDocument,
+    SpareTimeActivity,
     VacationRegistration,
     WidgetConfiguration,
     merge_duplicate_lessons,
@@ -323,6 +324,17 @@ def _one_year_after(day: date) -> date:
     if (day.month, day.day) == (2, 29):
         return date(day.year + 1, 2, 28)
     return day.replace(year=day.year + 1)
+
+
+def _spare_time_request(activity: SpareTimeActivity | None) -> dict[str, str] | None:
+    """The write shape: ``startDate``/``endDate`` as HH:mm, where a read gives HH:mm:ss."""
+    if activity is None:
+        return None
+    return {
+        "startDate": (activity.start_time or "")[:5],
+        "endDate": (activity.end_time or "")[:5],
+        "comment": activity.comment or "",
+    }
 
 
 # Message types Aula's web client accepts as the target of a read marker.
@@ -975,6 +987,7 @@ class AulaApiClient:
         repeat_pattern: str = "Never",
         expires_at: str | None = None,
         self_decider_end_time: str | None = None,
+        spare_time_activity: SpareTimeActivity | None = None,
     ) -> bool:
         """Create or update a presence template (planned entry/exit times).
 
@@ -996,6 +1009,9 @@ class AulaApiClient:
             self_decider_end_time: The latest time a SELF_DECIDER child may leave,
                 in HH:mm format, making a window from ``exit_time``. Defaults to
                 ``exit_time``.
+            spare_time_activity: The day's spare-time activity. Aula replaces the
+                whole day, so pass the saved ``DayTemplate.spare_time_activity`` to
+                keep it; None deletes it.
 
         Returns:
             True if the update was successful.
@@ -1062,6 +1078,7 @@ class AulaApiClient:
             "byDate": by_date.isoformat(),
             "presenceActivity": activity,
             "comment": comment or "",
+            "spareTimeActivity": _spare_time_request(spare_time_activity),
             "repeatPattern": repeat_value,
             "expiresAt": expires_at,
         }
