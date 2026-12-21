@@ -42,6 +42,7 @@ from .models import (
     MessageThread,
     PresenceState,
     Profile,
+    RepeatPattern,
     WidgetConfiguration,
 )
 from .token_storage import FileTokenStorage, TokenStorage
@@ -88,5 +89,6 @@ __all__ = [
     "AttachmentLink",
     "AttachmentMedia",
     "PresenceState",
+    "RepeatPattern",
     "__version__",
 ]

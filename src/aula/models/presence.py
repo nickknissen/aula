@@ -150,3 +150,22 @@ class ActivityType(Enum):
             return cls(value).display_name
         except ValueError:
             return "Unknown Activity Type"
+
+
+class RepeatPattern(Enum):
+    """How a presence plan repeats; the values are Aula's own spelling."""
+
+    NEVER = "never"
+    WEEKLY = "weekly"
+    EVERY_2_WEEKS = "every_2_weeks"
+
+    @classmethod
+    def parse(cls, value: RepeatPattern | str) -> RepeatPattern:
+        """A member, Aula's spelling, or the older "Never", "Weekly" or "Every2Weeks"."""
+        if isinstance(value, RepeatPattern):
+            return value
+        key = value.lower().replace("_", "")
+        for pattern in cls:
+            if pattern.value.replace("_", "") == key:
+                return pattern
+        raise ValueError(f"Unknown repeat pattern {value!r}, expected one of {list(cls)}")

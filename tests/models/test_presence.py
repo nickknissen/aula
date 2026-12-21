@@ -8,6 +8,7 @@ from aula.models.presence import (
     PresenceModule,
     PresenceModulePermission,
     PresenceState,
+    RepeatPattern,
 )
 
 
@@ -160,3 +161,28 @@ def test_activity_type_does_not_require_exit_with():
     assert ActivityType.SELF_DECIDER.requires_exit_with is False
     assert ActivityType.SEND_HOME.requires_exit_with is False
     assert ActivityType.DROP_OFF_TIME.requires_exit_with is False
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        (RepeatPattern.WEEKLY, RepeatPattern.WEEKLY),
+        ("Never", RepeatPattern.NEVER),
+        ("Weekly", RepeatPattern.WEEKLY),
+        ("Every2Weeks", RepeatPattern.EVERY_2_WEEKS),
+        ("every_2_weeks", RepeatPattern.EVERY_2_WEEKS),
+        ("WEEKLY", RepeatPattern.WEEKLY),
+    ],
+)
+def test_repeat_pattern_parse_takes_the_old_names_and_aulas(given, expected):
+    assert RepeatPattern.parse(given) is expected
+
+
+def test_repeat_pattern_values_are_aulas_spelling():
+    assert [p.value for p in RepeatPattern] == ["never", "weekly", "every_2_weeks"]
+
+
+@pytest.mark.parametrize("given", ["weekly2", "", "monthly"])
+def test_repeat_pattern_parse_refuses_anything_else(given):
+    with pytest.raises(ValueError, match="repeat pattern"):
+        RepeatPattern.parse(given)

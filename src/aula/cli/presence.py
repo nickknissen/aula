@@ -13,6 +13,7 @@ from ..models import (
     DailyOverview,
     DayTemplate,
     Profile,
+    RepeatPattern,
     SpareTimeActivity,
 )
 from ..utils.diagnostics import credential_logger
@@ -275,7 +276,7 @@ async def _replaced_plans(
     child: Child,
     start: datetime.date,
     end: str | None,
-    repeat_pattern: str,
+    repeat_pattern: RepeatPattern,
 ) -> str | None:
     """A warning naming the plans a repeating write replaces, as the Aula app gives it."""
     end_date = datetime.date.fromisoformat(end[:10]) if end else None
@@ -629,9 +630,8 @@ async def update_presence(
                     exit_with = picked
 
         api_exit_with = _strip_relation(exit_with)
-        if repeat_pattern is None:
-            repeat_pattern = "Never"
-        repeating = repeat_pattern.lower() != "never"
+        repeat = RepeatPattern.parse(repeat_pattern or "Never")
+        repeating = repeat is not RepeatPattern.NEVER
         if isinstance(until, datetime.datetime):
             until = until.date()
 
@@ -668,7 +668,7 @@ async def update_presence(
             )
             for c in children:
                 end = current_plan(now_state, c.id).repeat_end(until, no_end=no_end)
-                warning = await _replaced_plans(client, c, target, end, repeat_pattern)
+                warning = await _replaced_plans(client, c, target, end, repeat)
                 if warning:
                     echo(f"  {warning}")
         if comment:
@@ -696,7 +696,7 @@ async def update_presence(
                     exit_with=api_exit_with if api_exit_with is not None else plan.exit_with,
                     comment=comment if comment is not None else plan.comment,
                     template_id=plan.template_id,
-                    repeat_pattern=repeat_pattern,
+                    repeat_pattern=repeat,
                     expires_at=plan.repeat_end(until, no_end=no_end),
                     self_decider_end_time=plan.self_decider_end(final_exit)
                     if activity is ActivityType.SELF_DECIDER
