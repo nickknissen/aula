@@ -15,7 +15,7 @@ from aula.cli.absence import register_absence, report_sick
 from aula.cli.messages import mark_read
 from aula.cli.presence import update_presence
 from aula.http import HttpResponse
-from aula.models import Child, Profile, RepeatPattern
+from aula.models import Child, DailyOverview, Profile, RepeatPattern
 from aula.models.pickup_responsible import ChildPickupResponsibles
 from aula.models.presence_template import PresencePeriod, PresenceWeekTemplate
 from tests.cli_support import patch_get_client
@@ -304,6 +304,34 @@ class TestUpdatePresence:
             "expiresAt": None,
             "id": 555,
         }
+
+    @pytest.fixture
+    def todays_overview(self, presence_client, monkeypatch):
+        monkeypatch.setattr("aula.cli.presence.aula_today", lambda: datetime.date(2026, 11, 30))
+        presence_client.get_daily_overview = AsyncMock(
+            return_value=DailyOverview(
+                entry_time="07:00:00", exit_time="13:00:00", exit_with="Værge To", comment="I dag"
+            )
+        )
+        return presence_client
+
+    @pytest.mark.parametrize(
+        ("day", "pickup", "comment"),
+        [
+            ("2026-11-30", {"entryTime": "07:00", "exitWith": "Værge To"}, "I dag"),
+            ("2026-12-01", {"entryTime": "08:00", "exitWith": ""}, ""),
+        ],
+        ids=["today", "another-day"],
+    )
+    def test_todays_overview_fills_in_only_today(self, http, todays_overview, day, pickup, comment):
+        result = _invoke(
+            update_presence, "--child", "201", "--date", day, "--exit-time", "14:00", "-y"
+        )
+
+        assert result.exit_code == 0, result.output
+        [request] = _posts(http, todays_overview, self.METHOD)
+        assert request.json["presenceActivity"]["pickup"] == {**pickup, "exitTime": "14:00"}
+        assert request.json["comment"] == comment
 
     def test_sends_nothing_when_declined(self, http, presence_client):
         result = _invoke(
