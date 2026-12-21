@@ -1,4 +1,5 @@
 import datetime
+import functools
 from collections import defaultdict
 from collections.abc import Sequence
 from zoneinfo import ZoneInfo
@@ -39,16 +40,14 @@ from ..utils.table import (
 )
 from ..utils.week import weekday_index
 from ..widgets import (
-    EasyIQChildNotInPortal,
     SfoWebNotSignedIn,
     SfoWebWrongChildSession,
     WidgetContext,
     easyiq_child_user_ids,
 )
 from ._app import _get_client, async_cmd, cli
+from ._easyiq import EasyIQFamily, easyiq_per_child
 from ._helpers import (
-    EASYIQ_ERRORS,
-    _child_institution_filter,
     _docendo_plan_lines,
     _docendo_plans_for_child,
     _get_widget_context,
@@ -350,63 +349,38 @@ async def easyiq_ugeplan(ctx, week):
         except (HttpRequestError, ValueError) as e:
             print_error(f"preparing widget call: {e}", err=ctx.obj.get("OUTPUT_FORMAT") == "json")
             return
-        all_child_user_ids = easyiq_child_user_ids(profile_context)
 
         from ..utils.html import html_to_plain
 
-        if ctx.obj.get("OUTPUT_FORMAT") == "json":
-            all_appointments = []
-            for child in prof.children:
-                if not child.user_id:
-                    continue
-                child_id = child.user_id
-                try:
-                    appointments = await client.widgets.get_easyiq_weekplan(
-                        week,
-                        session_uuid,
-                        _child_institution_filter(child, institution_filter),
-                        child_id,
-                        child_profile_id=str(child.id),
-                        all_child_user_ids=all_child_user_ids,
-                        all_institution_filter=institution_filter,
-                        widget_id=widget_id,
-                    )
-                    all_appointments.extend(_with_child(dict(a), child) for a in appointments)
-                except EasyIQChildNotInPortal:
-                    _echo_no_easyiq_identity(child.name, "weekly plan", err=True)
-                    continue
-                except EASYIQ_ERRORS as e:
-                    print_error(f"fetching EasyIQ weekplan for {child.name}: {e}", err=True)
-                    continue
-            echo(to_json(all_appointments))
+        is_json = ctx.obj.get("OUTPUT_FORMAT") == "json"
+        per_child = easyiq_per_child(
+            prof.children,
+            functools.partial(client.widgets.get_easyiq_weekplan, widget_id=widget_id),
+            EasyIQFamily(
+                week, session_uuid, institution_filter, easyiq_child_user_ids(profile_context)
+            ),
+            on_not_in_portal=lambda c: _echo_no_easyiq_identity(c.name, "weekly plan", is_json),
+            on_error=lambda c, e: print_error(
+                f"fetching EasyIQ weekplan for {c.name}: {e}", err=is_json
+            ),
+        )
+
+        if is_json:
+            echo(
+                to_json(
+                    [
+                        _with_child(dict(a), child)
+                        async for child, appointments in per_child
+                        for a in appointments
+                    ]
+                )
+            )
             return
 
         print_heading(f"EasyIQ weekly plan [{week}]")
         rendered = 0
 
-        for child in prof.children:
-            if not child.user_id:
-                continue
-            child_id = child.user_id
-
-            try:
-                appointments = await client.widgets.get_easyiq_weekplan(
-                    week,
-                    session_uuid,
-                    _child_institution_filter(child, institution_filter),
-                    child_id,
-                    child_profile_id=str(child.id),
-                    all_child_user_ids=all_child_user_ids,
-                    all_institution_filter=institution_filter,
-                    widget_id=widget_id,
-                )
-            except EasyIQChildNotInPortal:
-                _echo_no_easyiq_identity(child.name, "weekly plan")
-                continue
-            except EASYIQ_ERRORS as e:
-                print_error(f"fetching EasyIQ weekplan for {child.name}: {e}")
-                continue
-
+        async for child, appointments in per_child:
             for appt in appointments:
                 rendered += 1
                 for line in format_record_lines(
@@ -464,61 +438,38 @@ async def easyiq_homework(ctx, week):
         except (HttpRequestError, ValueError) as e:
             print_error(f"preparing widget call: {e}", err=ctx.obj.get("OUTPUT_FORMAT") == "json")
             return
-        all_child_user_ids = easyiq_child_user_ids(profile_context)
 
         from ..utils.html import html_to_plain
 
-        if ctx.obj.get("OUTPUT_FORMAT") == "json":
-            all_homework = []
-            for child in prof.children:
-                if not child.user_id:
-                    continue
-                child_id = child.user_id
-                try:
-                    homework = await client.widgets.get_easyiq_homework(
-                        week,
-                        session_uuid,
-                        _child_institution_filter(child, institution_filter),
-                        child_id,
-                        child_profile_id=str(child.id),
-                        all_child_user_ids=all_child_user_ids,
-                        all_institution_filter=institution_filter,
-                    )
-                    all_homework.extend(_with_child(dict(hw), child) for hw in homework)
-                except EasyIQChildNotInPortal:
-                    _echo_no_easyiq_identity(child.name, "homework", err=True)
-                    continue
-                except EASYIQ_ERRORS as e:
-                    print_error(f"fetching EasyIQ homework for {child.name}: {e}", err=True)
-                    continue
-            echo(to_json(all_homework))
+        is_json = ctx.obj.get("OUTPUT_FORMAT") == "json"
+        per_child = easyiq_per_child(
+            prof.children,
+            client.widgets.get_easyiq_homework,
+            EasyIQFamily(
+                week, session_uuid, institution_filter, easyiq_child_user_ids(profile_context)
+            ),
+            on_not_in_portal=lambda c: _echo_no_easyiq_identity(c.name, "homework", is_json),
+            on_error=lambda c, e: print_error(
+                f"fetching EasyIQ homework for {c.name}: {e}", err=is_json
+            ),
+        )
+
+        if is_json:
+            echo(
+                to_json(
+                    [
+                        _with_child(dict(hw), child)
+                        async for child, homework in per_child
+                        for hw in homework
+                    ]
+                )
+            )
             return
 
         print_heading(f"EasyIQ homework [{week}]")
         rendered = 0
 
-        for child in prof.children:
-            if not child.user_id:
-                continue
-            child_id = child.user_id
-
-            try:
-                homework = await client.widgets.get_easyiq_homework(
-                    week,
-                    session_uuid,
-                    _child_institution_filter(child, institution_filter),
-                    child_id,
-                    child_profile_id=str(child.id),
-                    all_child_user_ids=all_child_user_ids,
-                    all_institution_filter=institution_filter,
-                )
-            except EasyIQChildNotInPortal:
-                _echo_no_easyiq_identity(child.name, "homework")
-                continue
-            except EASYIQ_ERRORS as e:
-                print_error(f"fetching EasyIQ homework for {child.name}: {e}")
-                continue
-
+        async for child, homework in per_child:
             for hw in homework:
                 rendered += 1
                 status = "Completed" if hw.is_completed else "Pending"
