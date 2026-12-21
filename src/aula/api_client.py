@@ -81,12 +81,7 @@ from .models import (
 from .models.child import CUSTODY_KEY
 from .models.meeting_booking import MEETING_TYPES, meeting_bookings, replace_booked_meetings
 from .models.pagination import PaginationResult
-from .models.unconfirmed import (
-    UnconfirmedKind,
-    payload_shape,
-    report_unconfirmed,
-    shareable_code,
-)
+from .models.unconfirmed import UnconfirmedKind, report_unconfirmed, shareable
 from .utils.dates import aula_today
 from .utils.diagnostics import compact_payload_for_log, credential_logger
 from .utils.mapping import get_in
@@ -246,10 +241,7 @@ def _report_unknown_message_type(message: dict[str, Any]) -> None:
     message_type = message.get("messageType")
     if message_type in _KNOWN_MESSAGE_TYPES:
         return
-    report_unconfirmed(
-        UnconfirmedKind.MESSAGE_TYPE,
-        {"messageType": shareable_code(message_type), "shape": payload_shape(message)},
-    )
+    report_unconfirmed(UnconfirmedKind.MESSAGE_TYPE, shareable(message))
 
 
 def _take_custody_from_context(children: list[Child], institutions: list[dict[str, Any]]) -> None:

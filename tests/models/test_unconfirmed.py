@@ -8,68 +8,71 @@ from aula.models.unconfirmed import (
     UnconfirmedKind,
     UnconfirmedShape,
     collect_unconfirmed,
-    payload_shape,
     report_unconfirmed,
-    shareable_code,
+    shareable,
 )
 
 
-class TestPayloadShape:
-    def test_keeps_keys_and_replaces_values_with_their_type(self):
+class TestShareable:
+    def test_keeps_what_cannot_identify_anyone(self):
         payload = {
-            "name": "Barn Et",
-            "id": 1000001,
+            "itemType": 8,
+            "count": 3,
             "ratio": 0.5,
             "active": True,
             "note": None,
+            "messageType": "SystemForward",
+            "ErrorDescription": "Not licensed",
+        }
+
+        assert shareable(payload) == payload
+
+    def test_masks_text_ids_and_large_numbers(self):
+        payload = {
+            "name": "Barn Et",
+            "id": 42,
+            "institutionProfileId": 900001,
+            "phone": 12345678,
             "group": {"title": "Skole Et"},
         }
 
-        assert payload_shape(payload) == {
-            "name": "str",
-            "id": "int",
-            "ratio": "float",
-            "active": "bool",
-            "note": "null",
-            "group": {"title": "str"},
+        assert shareable(payload) == {
+            "name": "<text, 7 characters>",
+            "id": "<number>",
+            "institutionProfileId": "<number>",
+            "phone": "<number>",
+            "group": {"title": "<text, 8 characters>"},
         }
 
-    def test_a_list_is_shown_by_its_first_item(self):
-        assert payload_shape([{"name": "Barn Et"}, {"name": "Barn To"}]) == [{"name": "str"}]
-        assert payload_shape([]) == []
+    def test_a_date_or_time_keeps_its_format(self):
+        payload = {"start": "2026-12-21T08:00:00+01:00", "time": "08:00"}
+
+        assert shareable(payload) == {
+            "start": "<text like 9999-99-99T99:99:99+99:99>",
+            "time": "<text like 99:99>",
+        }
+
+    def test_safe_text_that_is_too_long_is_masked(self):
+        assert shareable({"status": "x" * 81}) == {"status": "<text, 81 characters>"}
 
     def test_a_key_that_is_not_a_field_name_is_hidden(self):
         """Some answers key an object by id, date or name."""
-        shape = payload_shape({"1000001": 1, "2026-12-21": 2, "Barn Et": 3})
+        assert shareable({"1000001": True, "Barn Et": True}) == {"<key>": True}
 
-        assert shape == {"<key>": "int"}
+    def test_lists_keep_their_first_items_and_say_how_many_more(self):
+        sample = shareable([{"itemType": n} for n in range(12)])
+
+        assert sample[:2] == [{"itemType": 0}, {"itemType": 1}]
+        assert sample[10:] == ["<2 more items>"]
 
     def test_depth_is_capped(self):
-        deep = {"a": {"b": {"c": {"d": {"e": 1}}}}}
+        deep = {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}}
 
-        assert payload_shape(deep) == {"a": {"b": {"c": {"d": "object"}}}}
+        assert shareable(deep) == {"a": {"b": {"c": {"d": {"e": {"f": "<object, 1 keys>"}}}}}}
 
-    def test_a_bare_value_becomes_its_type(self):
-        assert payload_shape("<html>Barn Et</html>") == "str"
-
-
-class TestShareableCode:
-    @pytest.mark.parametrize("value", [11, -1, "AutoReply", "system_message"])
-    def test_a_code_is_kept(self, value):
-        assert shareable_code(value) == value
-
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            ("Barn Et", "str"),
-            ("barn0001@example.dk", "str"),
-            (1000001, "int"),
-            (True, "bool"),
-            ({"x": 1}, {"x": "int"}),
-        ],
-    )
-    def test_anything_else_is_replaced_by_its_shape(self, value, expected):
-        assert shareable_code(value) == expected
+    def test_a_bare_value_is_masked_like_a_field(self):
+        assert shareable("<html>Barn Et</html>") == "<text, 20 characters>"
+        assert shareable(11, "status") == 11
 
 
 class TestCollectUnconfirmed:

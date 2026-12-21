@@ -50,7 +50,7 @@ from ..models import (
     SfoWebStatus,
     UserReminders,
 )
-from ..models.unconfirmed import UnconfirmedKind, payload_shape, report_unconfirmed
+from ..models.unconfirmed import UnconfirmedKind, report_unconfirmed, shareable
 from ..utils.dates import aula_today
 from ..utils.diagnostics import compact_payload_for_log, credential_logger, describe_payload
 from ..utils.week import monday_of_week
@@ -156,10 +156,8 @@ def _as_list(data: Any, provider: str) -> list[Any]:
 
 
 def _report_widget_body(source: str, payload: Any) -> None:
-    """Report a provider body the client could not read, by its shape."""
-    report_unconfirmed(
-        UnconfirmedKind.WIDGET_BODY, {"source": source, "shape": payload_shape(payload)}
-    )
+    """Report a provider body the client could not read."""
+    report_unconfirmed(UnconfirmedKind.WIDGET_BODY, {"source": source, "body": shareable(payload)})
 
 
 def _is_meebook_jwt_expired(payload: Any) -> bool:

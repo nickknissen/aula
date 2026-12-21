@@ -1,8 +1,10 @@
 """What Aula sent in a shape no live account has confirmed, with a sample fit to share.
 
-A sample keeps the key names and, at most, the one value that was unexpected. Every other
-value is replaced by its type: Aula's answers carry children's names, pickup people,
-messages and teachers' notes.
+A sample keeps every key and the values that cannot say who someone is: true, false, null,
+counts and codes, and text that is Aula's or a provider's own wording. Other text is
+replaced by its length, or by its format when it is a date or time, and an id by a note
+that there was one. Aula's answers carry children's names, pickup people, messages and
+teachers' notes.
 """
 
 from __future__ import annotations
@@ -36,11 +38,31 @@ class UnconfirmedShape(AulaDataClass):
 
 _collector: ContextVar[list[UnconfirmedShape] | None] = ContextVar("aula_unconfirmed", default=None)
 
-_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-_CODE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
-_MAX_DEPTH = 4
+# Text under these keys is a code or Aula's or a provider's own wording, the same for
+# every user. EasyIQ explains a refusal in ErrorDescription, e.g. "Not licensed".
+SAFE_TEXT_KEYS = frozenset(
+    {
+        "messageType",
+        "moduleType",
+        "itemType",
+        "type",
+        "status",
+        "state",
+        "lessonStatus",
+        "ErrorCode",
+        "errorCode",
+        "ErrorDescription",
+        "errorDescription",
+    }
+)
+_LONGEST_SAFE_TEXT = 80
+# Counts, codes and minutes stay below this; ids and phone numbers do not.
+_LARGEST_NUMBER_KEPT = 1_000_000
+_MAX_DEPTH = 6
 _MAX_KEYS = 50
-_TYPE_NAMES = {type(None): "null", bool: "bool", int: "int", float: "float", str: "str"}
+_MAX_ITEMS = 10
+_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_DATE_OR_TIME = re.compile(r"[0-9][0-9:.+\-TZ/ ]{0,39}")
 
 
 @contextmanager
@@ -61,32 +83,52 @@ def report_unconfirmed(kind: UnconfirmedKind, sample: dict[str, Any]) -> None:
         found.append(UnconfirmedShape(kind=kind, sample=sample))
 
 
-def payload_shape(value: Any, depth: int = 0) -> Any:
-    """Return ``value`` with its keys kept and every value replaced by its type's name."""
+def shareable(value: Any, key: str = "", depth: int = 0) -> Any:
+    """Return ``value`` with its keys and only the values that cannot identify anyone."""
     if isinstance(value, dict):
         if depth >= _MAX_DEPTH:
-            return "object"
-        return {
-            _shape_key(key): payload_shape(item, depth + 1)
-            for key, item in list(value.items())[:_MAX_KEYS]
+            return f"<object, {len(value)} keys>"
+        items = list(value.items())
+        kept = {
+            _shareable_key(name): shareable(item, str(name), depth + 1)
+            for name, item in items[:_MAX_KEYS]
         }
+        if len(items) > _MAX_KEYS:
+            kept["<more>"] = f"<{len(items) - _MAX_KEYS} more keys>"
+        return kept
     if isinstance(value, list | tuple):
         if depth >= _MAX_DEPTH:
-            return "list"
-        return [payload_shape(value[0], depth + 1)] if value else []
-    return _TYPE_NAMES.get(type(value), type(value).__name__)
-
-
-def shareable_code(value: Any) -> Any:
-    """Return ``value`` if it reads as a code such as ``AutoReply`` or ``9``, else its type."""
-    if isinstance(value, int) and not isinstance(value, bool) and abs(value) < 1000:
+            return f"<list, {len(value)} items>"
+        kept_items = [shareable(item, key, depth + 1) for item in value[:_MAX_ITEMS]]
+        if len(value) > _MAX_ITEMS:
+            kept_items.append(f"<{len(value) - _MAX_ITEMS} more items>")
+        return kept_items
+    if value is None or isinstance(value, bool):
         return value
-    if isinstance(value, str) and _CODE.fullmatch(value):
+    if isinstance(value, int | float):
+        if _names_an_id(key) or abs(value) >= _LARGEST_NUMBER_KEPT:
+            return "<number>"
         return value
-    return payload_shape(value)
+    if isinstance(value, str):
+        return _shareable_text(value, key)
+    return f"<{type(value).__name__}>"
 
 
-def _shape_key(key: Any) -> str:
+def _shareable_text(text: str, key: str) -> str:
+    if not text:
+        return text
+    if key in SAFE_TEXT_KEYS and len(text) <= _LONGEST_SAFE_TEXT:
+        return text
+    if _DATE_OR_TIME.fullmatch(text):
+        return f"<text like {re.sub(r'[0-9]', '9', text)}>"
+    return f"<text, {len(text)} characters>"
+
+
+def _names_an_id(key: str) -> bool:
+    return key.lower().endswith("id")
+
+
+def _shareable_key(key: Any) -> str:
     # A key that is not a field name may be an id, a date or a name.
     text = str(key)
     return text if _KEY.fullmatch(text) else "<key>"

@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Any
 
 from ..utils.diagnostics import credential_logger
-from .unconfirmed import UnconfirmedKind, report_unconfirmed, shareable_code
+from .unconfirmed import UnconfirmedKind, report_unconfirmed, shareable
 
 _LOGGER = credential_logger(__name__)
 
@@ -58,7 +58,9 @@ class PresenceState(Enum):
             state = cls(value)
         except ValueError:
             _LOGGER.warning("Unknown presence status value: %s", value)
-            report_unconfirmed(UnconfirmedKind.PRESENCE_STATUS, {"status": shareable_code(value)})
+            report_unconfirmed(
+                UnconfirmedKind.PRESENCE_STATUS, {"status": shareable(value, "status")}
+            )
             return None
         if state is cls.NOT_ARRIVED:
             report_unconfirmed(UnconfirmedKind.PRESENCE_STATUS, {"status": state.value})

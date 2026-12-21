@@ -146,7 +146,7 @@ for shape in found:
     print(shape.kind, shape.sample)  # e.g. presence_status {'status': 11}
 ```
 
-A sample is safe to share in a bug report. It keeps the key names and, at most, the one value that was unexpected; every other value becomes its type name. Outside a block nothing is collected. The kinds are listed in `UnconfirmedKind`.
+A sample is meant to be shared in a bug report. It keeps every key, and the values that cannot say who someone is: true, false, null, counts, codes, and text that is Aula's or a provider's own wording (`SAFE_TEXT_KEYS`). Other text becomes its length, or its format when it is a date or time. Ids and large numbers become `<number>`. Outside a block nothing is collected. The kinds are listed in `UnconfirmedKind`.
 
 ## Authentication
 

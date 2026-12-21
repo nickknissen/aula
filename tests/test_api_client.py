@@ -570,7 +570,7 @@ class TestGetMessagesForThread:
         assert messages[0].id == "m2"
 
     @pytest.mark.asyncio
-    async def test_unknown_message_type_is_reported_by_shape(self, client, http):
+    async def test_unknown_message_type_is_reported_without_its_text(self, client, http):
         http.aula(
             THREAD_MESSAGES,
             ok(
@@ -591,8 +591,9 @@ class TestGetMessagesForThread:
             UnconfirmedShape(
                 kind=UnconfirmedKind.MESSAGE_TYPE,
                 sample={
+                    "id": "<text, 2 characters>",
                     "messageType": "SystemMessage",
-                    "shape": {"id": "str", "messageType": "str", "text": "str"},
+                    "text": "<text, 7 characters>",
                 },
             )
         ]

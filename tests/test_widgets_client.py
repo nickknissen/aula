@@ -759,7 +759,9 @@ class TestWidgetsClient:
         assert "ErrorDescription" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_weekplaninfo_without_an_envelope_is_reported_by_shape(self, client, http):
+    async def test_weekplaninfo_without_an_envelope_is_reported_with_easyiqs_reason(
+        self, client, http
+    ):
         http.route(
             EASYIQ_WEEKPLANINFO_URL,
             HttpResponse(200, {"ErrorCode": "1", "ErrorDescription": "Not licensed"}),
@@ -778,7 +780,7 @@ class TestWidgetsClient:
         assert [shape.sample for shape in found] == [
             {
                 "source": "EasyIQ weekplaninfo",
-                "shape": {"ErrorCode": "str", "ErrorDescription": "str"},
+                "body": {"ErrorCode": "1", "ErrorDescription": "Not licensed"},
             }
         ]
 
@@ -1225,7 +1227,7 @@ class TestWidgetsClientMalformedResponses:
         assert "Meebook weekplan returned 2 non-dict item(s)" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_an_unknown_error_object_is_reported_by_shape(self, client, http):
+    async def test_an_unknown_error_object_is_reported_without_its_text(self, client, http):
         http.route(MEEBOOK_URL, HttpResponse(200, {"message": "Barn Et is not enrolled"}))
 
         with collect_unconfirmed() as found:
@@ -1239,12 +1241,15 @@ class TestWidgetsClientMalformedResponses:
         assert found == [
             UnconfirmedShape(
                 kind=UnconfirmedKind.WIDGET_BODY,
-                sample={"source": "Meebook weekplan", "shape": {"message": "str"}},
+                sample={
+                    "source": "Meebook weekplan",
+                    "body": {"message": "<text, 23 characters>"},
+                },
             )
         ]
 
     @pytest.mark.asyncio
-    async def test_non_dict_items_are_reported_by_shape(self, client, http):
+    async def test_non_dict_items_are_reported_without_their_text(self, client, http):
         http.route(MEEBOOK_URL, HttpResponse(200, [{"name": "Child"}, "Barn Et"]))
 
         with collect_unconfirmed() as found:
@@ -1256,7 +1261,7 @@ class TestWidgetsClientMalformedResponses:
             )
 
         assert [shape.sample for shape in found] == [
-            {"source": "Meebook weekplan", "shape": ["str"]}
+            {"source": "Meebook weekplan", "body": ["<text, 7 characters>"]}
         ]
 
     @pytest.mark.asyncio
