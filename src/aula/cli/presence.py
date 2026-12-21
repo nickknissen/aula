@@ -216,6 +216,21 @@ class CurrentPlan:
     #: The latest time a child who goes home alone may leave.
     self_decider_end_time: str | None = None
     spare_time_activity: SpareTimeActivity | None = None
+    repeat_pattern: str | None = None
+    repeat_to_date: str | None = None
+
+    def repeat_end(self, until: datetime.date | None, *, no_end: bool = False) -> str | None:
+        """The end of a repeating write: ``until``, else the saved plan's own end.
+
+        A single day can carry an end from an earlier write, which is not the plan's.
+        """
+        if no_end:
+            return None
+        if until:
+            return f"{until.isoformat()}T00:00:00+00:00"
+        if (self.repeat_pattern or "never") == "never":
+            return None
+        return self.repeat_to_date
 
     def activity_for(self, *, new_pickup_person: bool) -> ActivityType:
         """How the child goes home after the update.
@@ -253,6 +268,28 @@ async def _day_templates(
                 if dt.by_date and dt.by_date[:10] == target.isoformat():
                     by_child[tmpl.institution_profile.id] = dt
     return by_child
+
+
+async def _replaced_plans(
+    client: AulaApiClient,
+    child: Child,
+    start: datetime.date,
+    end: str | None,
+    repeat_pattern: str,
+) -> str | None:
+    """A warning naming the plans a repeating write replaces, as the Aula app gives it."""
+    end_date = datetime.date.fromisoformat(end[:10]) if end else None
+    try:
+        period = await client.get_overlapping_presence_templates(
+            child.id, start, end_date, repeat_pattern
+        )
+    except HttpRequestError as e:
+        return f"Could not check which of {child.name}'s plans this replaces: {e}"
+    if period is None:
+        return None
+    if period.end_date:
+        return f"Replaces {child.name}'s plans from {period.start_date} to {period.end_date}."
+    return f"Replaces {child.name}'s plans from {period.start_date} on, with no end."
 
 
 def _pickup_names(pickup_data: list[ChildPickupResponsibles]) -> list[str]:
@@ -304,6 +341,8 @@ def current_plan(now: PresenceNow, child_id: int) -> CurrentPlan:
         activity_type=_known_activity(tmpl.activity_type if tmpl else None),
         self_decider_end_time=tmpl.self_decider_end_time if tmpl else None,
         spare_time_activity=tmpl.spare_time_activity if tmpl else None,
+        repeat_pattern=tmpl.repeat_pattern if tmpl else None,
+        repeat_to_date=tmpl.repeat_to_date if tmpl else None,
     )
 
 
@@ -358,7 +397,21 @@ def _known_activity(value: int | None) -> ActivityType:
     "repeat_pattern",
     type=click.Choice(["Never", "Weekly", "Every2Weeks"], case_sensitive=False),
     default=None,
-    help="Repeat pattern for the template.",
+    help="Repeat pattern for the template. Never (the default) changes only --date, "
+    "also inside a repeating plan.",
+)
+@click.option(
+    "--until",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    default=None,
+    help="Last day of a repeating plan (YYYY-MM-DD). Without it a repeating plan keeps "
+    "its end, and a new one has none.",
+)
+@click.option(
+    "--no-end",
+    is_flag=True,
+    default=False,
+    help="Remove the end of a repeating plan, so it runs on.",
 )
 @click.option(
     "--yes",
@@ -370,7 +423,17 @@ def _known_activity(value: int | None) -> ActivityType:
 @click.pass_context
 @async_cmd
 async def update_presence(
-    ctx, target_date, entry_time, exit_time, exit_with, comment, child_ids, repeat_pattern, yes
+    ctx,
+    target_date,
+    entry_time,
+    exit_time,
+    exit_with,
+    comment,
+    child_ids,
+    repeat_pattern,
+    until,
+    no_end,
+    yes,
 ):
     """Update pickup/drop-off times for multiple children at once.
 
@@ -386,7 +449,16 @@ async def update_presence(
       aula update-presence --exit-time 15:00 --exit-with "Mom" -y
 
       aula update-presence --date 2026-03-10 --entry-time 08:00 --exit-time 14:00
+
+      aula update-presence --date 2026-03-12 --exit-time 14:00 --repeat Weekly --until 2026-06-25
     """
+    repeats = (repeat_pattern or "never").lower() != "never"
+    if until and not repeats:
+        raise click.UsageError("--until needs --repeat Weekly or Every2Weeks.")
+    if no_end and not repeats:
+        raise click.UsageError("--no-end needs --repeat Weekly or Every2Weeks.")
+    if no_end and until:
+        raise click.UsageError("--no-end and --until cannot be used together.")
     tz = ZoneInfo("Europe/Copenhagen")
     now = datetime.datetime.now(tz)
     interactive = not any([entry_time, exit_time, exit_with, comment, child_ids, target_date])
@@ -524,6 +596,20 @@ async def update_presence(
             echo("  Repeat: 0=Never  1=Weekly  2=Every 2 weeks")
             repeat_choice = click.prompt("  Repeat", type=int, default=0)
             repeat_pattern = ["Never", "Weekly", "Every2Weeks"][min(repeat_choice, 2)]
+            if repeat_pattern != "Never":
+                until_input = click.prompt(
+                    "  Until (YYYY-MM-DD, 'none' for no end, empty keeps the plan's end)",
+                    default="",
+                    show_default=False,
+                ).strip()
+                if until_input.lower() == "none":
+                    no_end = True
+                elif until_input:
+                    try:
+                        until = datetime.date.fromisoformat(until_input)
+                    except ValueError:
+                        print_error(f"invalid date: {until_input}")
+                        return
 
             echo()
 
@@ -545,6 +631,9 @@ async def update_presence(
         api_exit_with = _strip_relation(exit_with)
         if repeat_pattern is None:
             repeat_pattern = "Never"
+        repeating = repeat_pattern.lower() != "never"
+        if isinstance(until, datetime.datetime):
+            until = until.date()
 
         # Show planned changes
         print_heading(f"Changes for {target.isoformat()}")
@@ -571,8 +660,17 @@ async def update_presence(
 
         echo()
 
-        if repeat_pattern.lower() != "never":
-            echo(f"  Repeat: {repeat_pattern}")
+        if repeating:
+            echo(
+                f"  Repeat: {repeat_pattern}"
+                + (f" until {until.isoformat()}" if until else "")
+                + (", with no end" if no_end else "")
+            )
+            for c in children:
+                end = current_plan(now_state, c.id).repeat_end(until, no_end=no_end)
+                warning = await _replaced_plans(client, c, target, end, repeat_pattern)
+                if warning:
+                    echo(f"  {warning}")
         if comment:
             echo(f"  Comment: {comment}")
             echo()
@@ -599,6 +697,7 @@ async def update_presence(
                     comment=comment if comment is not None else plan.comment,
                     template_id=plan.template_id,
                     repeat_pattern=repeat_pattern,
+                    expires_at=plan.repeat_end(until, no_end=no_end),
                     self_decider_end_time=plan.self_decider_end(final_exit)
                     if activity is ActivityType.SELF_DECIDER
                     else None,

@@ -54,6 +54,7 @@ from .presence_registration import PresenceRegistration as PresenceRegistration
 from .presence_registration import PresenceRegistrationDetail as PresenceRegistrationDetail
 from .presence_registration import PresenceWeekOverview as PresenceWeekOverview
 from .presence_template import DayTemplate as DayTemplate
+from .presence_template import PresencePeriod as PresencePeriod
 from .presence_template import PresenceWeekTemplate as PresenceWeekTemplate
 from .presence_template import SpareTimeActivity as SpareTimeActivity
 from .profile import Profile as Profile

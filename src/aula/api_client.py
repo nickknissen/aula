@@ -63,6 +63,7 @@ from .models import (
     NotificationSetting,
     Post,
     PresenceConfiguration,
+    PresencePeriod,
     PresenceRegistration,
     PresenceRegistrationDetail,
     PresenceState,
@@ -324,6 +325,11 @@ def _one_year_after(day: date) -> date:
     if (day.month, day.day) == (2, 29):
         return date(day.year + 1, 2, 28)
     return day.replace(year=day.year + 1)
+
+
+def _repeat_value(pattern: str) -> str:
+    """Aula's spelling of "Never", "Weekly" or "Every2Weeks"; anything else is "never"."""
+    return {"weekly": "weekly", "every2weeks": "every_2_weeks"}.get(pattern.lower(), "never")
 
 
 def _spare_time_request(activity: SpareTimeActivity | None) -> dict[str, str] | None:
@@ -1003,9 +1009,11 @@ class AulaApiClient:
                 (e.g., "Værge Et (Far)"). Required for PICKED_UP_BY and GO_HOME_WITH.
             comment: Optional daily comment/remark (empty string if not set).
             template_id: Existing template ID to update (None for new).
-            repeat_pattern: "Never", "Weekly", or "Every2Weeks".
-            expires_at: Expiration datetime in ISO format (e.g., "2026-06-26T00:00:00+00:00").
-                If None, defaults to June 30 of the current school year.
+            repeat_pattern: "Never", "Weekly", or "Every2Weeks". "Never" with the
+                ``template_id`` of a repeating plan changes only ``by_date``.
+            expires_at: The last day of a repeating plan, as an ISO datetime (e.g.,
+                "2026-06-26T00:00:00+00:00"). None means no end, so pass the saved
+                ``DayTemplate.repeat_to_date`` to keep it. Not sent for "Never".
             self_decider_end_time: The latest time a SELF_DECIDER child may leave,
                 in HH:mm format, making a window from ``exit_time``. Defaults to
                 ``exit_time``.
@@ -1020,21 +1028,9 @@ class AulaApiClient:
             ValueError: If ``self_decider_end_time`` is given for another
                 activity type, which has no window to put it in.
         """
-        # The Aula backend expects camelCase keys (CamelCasePropertyNamesContractResolver)
-        # and enums: ActivityType as int, RepeatPattern as lowercase string.
-        repeat_map = {
-            "never": "never",
-            "weekly": "weekly",
-            "every2weeks": "every_2_weeks",
-        }
-        repeat_value = repeat_map.get(repeat_pattern.lower(), "never")
-
-        # Default expiresAt to end of school year (June 30) if not provided
-        if expires_at is None:
-            year = by_date.year
-            # If we're past June, the school year ends next June
-            end_year = year + 1 if by_date.month > 6 else year
-            expires_at = f"{end_year}-06-30T00:00:00+00:00"
+        repeat_value = _repeat_value(repeat_pattern)
+        if repeat_value == "never":
+            expires_at = None
 
         # Unknown ints fall through to the flat shape rather than raising, so a
         # newly-added Aula activity type still reaches the backend.
@@ -1087,6 +1083,38 @@ class AulaApiClient:
 
         await self._aula_call("presence.updatePresenceTemplate", http="post", json=payload)
         return True
+
+    async def get_overlapping_presence_templates(
+        self,
+        institution_profile_id: int,
+        start_date: date,
+        end_date: date | None,
+        repeat_pattern: str,
+    ) -> PresencePeriod | None:
+        """The part of a new repeating plan that would replace plans the child already has.
+
+        ``end_date`` None asks for a plan with no end. Returns None when nothing
+        would be replaced.
+        """
+        params: dict[str, Any] = {
+            "institutionProfileId": institution_profile_id,
+            "startDate": start_date.isoformat(),
+            "repeatPattern": _repeat_value(repeat_pattern),
+        }
+        if end_date is not None:
+            params["endDate"] = end_date.isoformat()
+        response = await self._aula_call("presence.getOverlappingPresenceTemplates", params=params)
+        data = _json_or_none(response)
+        period = data.get("data") if isinstance(data, dict) else None
+        return PresencePeriod.from_dict(period) if isinstance(period, dict) else None
+
+    async def delete_repeating_presence_template(self, template_id: int, from_day: date) -> None:
+        """Remove a repeating plan from ``from_day`` on; the days before it stay."""
+        await self._aula_call(
+            "presence.deleteRepeatingPresenceTemplate",
+            http="post",
+            json={"presentTemplateId": template_id, "deleteFromDay": from_day.isoformat()},
+        )
 
     async def update_presence_status(
         self,
