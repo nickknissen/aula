@@ -21,7 +21,7 @@ wheels = [
 
 [[package]]
 name = "aula"
-version = "1.28.1"
+version = "1.29.0"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },
