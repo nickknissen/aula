@@ -1,3 +1,4 @@
+import weakref
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -51,7 +52,9 @@ def _unique_names(name_lists: Iterable[list[str]]) -> list[str]:
 #: Widget IDs already looked up, per client, so weekly-summary's five
 #: providers cost one request rather than five. ``None`` records a lookup
 #: that failed, which must not be retried on every provider either.
-_WIDGET_ID_CACHE: dict[int, set[str] | None] = {}
+_WIDGET_ID_CACHE: weakref.WeakKeyDictionary[AulaApiClient, set[str] | None] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 async def _has_widget(client: AulaApiClient, widget_id: str) -> bool:
@@ -71,15 +74,15 @@ async def _has_widget(client: AulaApiClient, widget_id: str) -> bool:
 
 async def _available_widget_ids(client: AulaApiClient) -> set[str] | None:
     """Widget IDs on this account, or None when the list could not be read."""
-    if id(client) not in _WIDGET_ID_CACHE:
+    if client not in _WIDGET_ID_CACHE:
         try:
             widgets = await client.get_widgets()
-            _WIDGET_ID_CACHE[id(client)] = {w.widget_id for w in widgets}
+            _WIDGET_ID_CACHE[client] = {w.widget_id for w in widgets}
         except HttpRequestError as e:
             _LOGGER.warning("Could not read the widget list: %s", e)
-            _WIDGET_ID_CACHE[id(client)] = None
+            _WIDGET_ID_CACHE[client] = None
 
-    return _WIDGET_ID_CACHE[id(client)]
+    return _WIDGET_ID_CACHE[client]
 
 
 async def _first_available_widget(client: AulaApiClient, widget_ids: Sequence[str]) -> str | None:

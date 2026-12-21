@@ -1,6 +1,7 @@
 """Tests for aula.cli helpers."""
 
 import datetime
+import gc
 import json
 import logging
 import platform
@@ -124,6 +125,17 @@ class TestWidgetAvailability:
             await _has_widget(client, widget_id)
 
         assert client.get_widgets.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_the_list_goes_with_its_client(self):
+        """A new client can reuse a freed one's id(), and must not get its list."""
+        client = self._client(["0019"])
+        await _has_widget(client, "0019")
+
+        del client
+        gc.collect()
+
+        assert len(_WIDGET_ID_CACHE) == 0
 
     @pytest.mark.asyncio
     async def test_a_failed_lookup_is_not_retried_per_provider(self):
