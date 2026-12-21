@@ -203,6 +203,8 @@ class TestPresence:
             overviews={1: DailyOverview(entry_time="08:00", exit_time="15:00", exit_with="Far")},
             templates={1: DayTemplate(id=7, exit_time="14:00")},
             pickup_names=[],
+            target=MONDAY.date(),
+            today=MONDAY.date(),
         )
 
         plan = current_plan(now, 1)
@@ -213,6 +215,19 @@ class TestPresence:
             "Far",
             7,
         )
+
+    def test_todays_overview_is_not_the_plan_for_another_day(self):
+        now = PresenceNow(
+            overviews={1: DailyOverview(entry_time="08:00", exit_with="Far", comment="I dag")},
+            templates={},
+            pickup_names=[],
+            target=MONDAY.date() + datetime.timedelta(days=1),
+            today=MONDAY.date(),
+        )
+
+        plan = current_plan(now, 1)
+
+        assert (plan.entry_time, plan.exit_with, plan.comment) == (None, None, None)
 
     @pytest.mark.asyncio
     async def test_pickup_names_are_listed_once_across_children(self):

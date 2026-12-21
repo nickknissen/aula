@@ -16,6 +16,7 @@ from ..models import (
     RepeatPattern,
     SpareTimeActivity,
 )
+from ..utils.dates import aula_today
 from ..utils.diagnostics import credential_logger
 from ..utils.json import to_json
 from ..utils.output import (
@@ -199,11 +200,18 @@ def _prompt_pickup(names: list[str]) -> tuple[str | None, bool]:
 class PresenceNow:
     """What Aula has for the children before update-presence changes anything."""
 
+    #: Today's overview per child. Aula has no overview for any other day.
     overviews: dict[int, DailyOverview]
     #: The planned day per child, for the target date.
     templates: dict[int, DayTemplate]
     #: Pickup people as "Name (relation)", across all children, without repeats.
     pickup_names: list[str]
+    target: datetime.date
+    today: datetime.date
+
+    def target_overview(self, child_id: int) -> DailyOverview | None:
+        """The child's overview when the target is today, else None."""
+        return self.overviews.get(child_id) if self.target == self.today else None
 
 
 @dataclass
@@ -325,13 +333,15 @@ async def fetch_presence_now(
         overviews=overviews,
         templates=await _day_templates(client, children, target),
         pickup_names=_pickup_names(pickup_data),
+        target=target,
+        today=aula_today(),
     )
 
 
 def current_plan(now: PresenceNow, child_id: int) -> CurrentPlan:
     """The child's plan: the day's template where there is one, else today's overview."""
     tmpl = now.templates.get(child_id)
-    ov = now.overviews.get(child_id)
+    ov = now.target_overview(child_id)
     return CurrentPlan(
         entry_time=(tmpl.entry_time if tmpl else None) or (ov.entry_time if ov else None),
         exit_time=(tmpl.exit_time or tmpl.self_decider_start_time if tmpl else None)
@@ -506,6 +516,7 @@ async def update_presence(
         for c in children:
             ov = overviews.get(c.id)
             tmpl = now_state.templates.get(c.id)
+            plan_ov = now_state.target_overview(c.id)
 
             status_str = ov.status.danish_name if ov and ov.status else "?"
             check_in = _format_time(ov.check_in_time) if ov and ov.check_in_time else "-"
@@ -513,13 +524,15 @@ async def update_presence(
             planned_entry = (
                 _format_time(tmpl.entry_time)
                 if tmpl
-                else _format_time(ov.entry_time if ov else None)
+                else _format_time(plan_ov.entry_time if plan_ov else None)
             )
             planned_exit = (
-                _format_time(tmpl.exit_time) if tmpl else _format_time(ov.exit_time if ov else None)
+                _format_time(tmpl.exit_time)
+                if tmpl
+                else _format_time(plan_ov.exit_time if plan_ov else None)
             )
-            cur_who = tmpl.exit_with if tmpl else (ov.exit_with if ov else None)
-            cur_comment = tmpl.comment if tmpl else (ov.comment if ov else None)
+            cur_who = tmpl.exit_with if tmpl else (plan_ov.exit_with if plan_ov else None)
+            cur_comment = tmpl.comment if tmpl else (plan_ov.comment if plan_ov else None)
             location = ov.location.name if ov and ov.location else None
 
             echo(f"  {c.name}")
@@ -548,9 +561,9 @@ async def update_presence(
                 print_error(f"invalid date: {date_input}")
                 return
 
-            # Re-fetch templates if the date changed
-            if date_input != now.date().isoformat():
+            if target != now_state.target:
                 now_state.templates = await _day_templates(client, children, target)
+                now_state.target = target
 
             # Pick a representative current state for defaults
             first_tmpl = next(
@@ -558,7 +571,7 @@ async def update_presence(
                 None,
             )
             first_ov = next(
-                (overviews.get(c.id) for c in children if overviews.get(c.id)),
+                (ov for c in children if (ov := now_state.target_overview(c.id))),
                 None,
             )
             default_entry = _format_time_or_none(
