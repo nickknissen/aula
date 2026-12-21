@@ -45,6 +45,7 @@ from .presence import PresenceDashboard as PresenceDashboard
 from .presence import PresenceModule as PresenceModule
 from .presence import PresenceModulePermission as PresenceModulePermission
 from .presence import PresenceState as PresenceState
+from .presence import RepeatPattern as RepeatPattern
 from .presence_location import PresenceLocation as PresenceLocation
 from .presence_registration import ChildPresenceState as ChildPresenceState
 from .presence_registration import PresenceActivity as PresenceActivity

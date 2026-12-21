@@ -15,7 +15,7 @@ from aula.cli.absence import register_absence, report_sick
 from aula.cli.messages import mark_read
 from aula.cli.presence import update_presence
 from aula.http import HttpResponse
-from aula.models import Child, Profile
+from aula.models import Child, Profile, RepeatPattern
 from aula.models.pickup_responsible import ChildPickupResponsibles
 from aula.models.presence_template import PresencePeriod, PresenceWeekTemplate
 from tests.cli_support import patch_get_client
@@ -421,7 +421,7 @@ class TestUpdatePresence:
 
         assert sent["expiresAt"] is None
         presence_client.get_overlapping_presence_templates.assert_awaited_once_with(
-            201, datetime.date(2026, 12, 1), None, "Weekly"
+            201, datetime.date(2026, 12, 1), None, RepeatPattern.WEEKLY
         )
 
     @pytest.mark.parametrize(
@@ -479,7 +479,7 @@ class TestUpdatePresence:
         assert result.exit_code == 0, result.output
         assert warning in result.output
         presence_client.get_overlapping_presence_templates.assert_awaited_once_with(
-            201, datetime.date(2027, 1, 14), None, "Weekly"
+            201, datetime.date(2027, 1, 14), None, RepeatPattern.WEEKLY
         )
 
     def test_a_single_day_asks_nothing_about_overlaps(self, http, presence_client):

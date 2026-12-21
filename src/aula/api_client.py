@@ -71,6 +71,7 @@ from .models import (
     PresenceWeekTemplate,
     Profile,
     ProfileMasterData,
+    RepeatPattern,
     SecureDocument,
     SpareTimeActivity,
     VacationRegistration,
@@ -325,11 +326,6 @@ def _one_year_after(day: date) -> date:
     if (day.month, day.day) == (2, 29):
         return date(day.year + 1, 2, 28)
     return day.replace(year=day.year + 1)
-
-
-def _repeat_value(pattern: str) -> str:
-    """Aula's spelling of "Never", "Weekly" or "Every2Weeks"; anything else is "never"."""
-    return {"weekly": "weekly", "every2weeks": "every_2_weeks"}.get(pattern.lower(), "never")
 
 
 def _spare_time_request(activity: SpareTimeActivity | None) -> dict[str, str] | None:
@@ -990,7 +986,7 @@ class AulaApiClient:
         exit_with: str | None = None,
         comment: str | None = None,
         template_id: int | None = None,
-        repeat_pattern: str = "Never",
+        repeat_pattern: RepeatPattern | str = RepeatPattern.NEVER,
         expires_at: str | None = None,
         self_decider_end_time: str | None = None,
         spare_time_activity: SpareTimeActivity | None = None,
@@ -1009,8 +1005,9 @@ class AulaApiClient:
                 (e.g., "Værge Et (Far)"). Required for PICKED_UP_BY and GO_HOME_WITH.
             comment: Optional daily comment/remark (empty string if not set).
             template_id: Existing template ID to update (None for new).
-            repeat_pattern: "Never", "Weekly", or "Every2Weeks". "Never" with the
-                ``template_id`` of a repeating plan changes only ``by_date``.
+            repeat_pattern: A ``RepeatPattern``; strings are read by
+                ``RepeatPattern.parse``. ``NEVER`` with the ``template_id`` of a
+                repeating plan changes only ``by_date``.
             expires_at: The last day of a repeating plan, as an ISO datetime (e.g.,
                 "2026-06-26T00:00:00+00:00"). None means no end, so pass the saved
                 ``DayTemplate.repeat_to_date`` to keep it. Not sent for "Never".
@@ -1026,10 +1023,11 @@ class AulaApiClient:
 
         Raises:
             ValueError: If ``self_decider_end_time`` is given for another
-                activity type, which has no window to put it in.
+                activity type, which has no window to put it in, or if
+                ``repeat_pattern`` is not a repeat pattern.
         """
-        repeat_value = _repeat_value(repeat_pattern)
-        if repeat_value == "never":
+        repeat = RepeatPattern.parse(repeat_pattern)
+        if repeat is RepeatPattern.NEVER:
             expires_at = None
 
         # Unknown ints fall through to the flat shape rather than raising, so a
@@ -1075,7 +1073,7 @@ class AulaApiClient:
             "presenceActivity": activity,
             "comment": comment or "",
             "spareTimeActivity": _spare_time_request(spare_time_activity),
-            "repeatPattern": repeat_value,
+            "repeatPattern": repeat.value,
             "expiresAt": expires_at,
         }
         if template_id is not None:
@@ -1089,7 +1087,7 @@ class AulaApiClient:
         institution_profile_id: int,
         start_date: date,
         end_date: date | None,
-        repeat_pattern: str,
+        repeat_pattern: RepeatPattern | str,
     ) -> PresencePeriod | None:
         """The part of a new repeating plan that would replace plans the child already has.
 
@@ -1099,7 +1097,7 @@ class AulaApiClient:
         params: dict[str, Any] = {
             "institutionProfileId": institution_profile_id,
             "startDate": start_date.isoformat(),
-            "repeatPattern": _repeat_value(repeat_pattern),
+            "repeatPattern": RepeatPattern.parse(repeat_pattern).value,
         }
         if end_date is not None:
             params["endDate"] = end_date.isoformat()

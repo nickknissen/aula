@@ -3935,6 +3935,22 @@ class TestUpdatePresenceTemplate:
         assert payload["repeatPattern"] == "every_2_weeks"
         assert payload["expiresAt"] == "2027-03-31T00:00:00+00:00"
 
+    @pytest.mark.asyncio
+    async def test_accepts_repeat_pattern_enum(self, client, http):
+        from aula.models import RepeatPattern
+
+        await self._write(client, repeat_pattern=RepeatPattern.WEEKLY)
+
+        assert self._payload(http)["repeatPattern"] == "weekly"
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_repeat_pattern_sends_nothing(self, client, http):
+        """It used to become "never", which changed one day instead of a plan."""
+        with pytest.raises(ValueError, match="repeat pattern"):
+            await self._write(client, repeat_pattern="every_other_week")
+
+        assert http.requests == []
+
 
 class TestOverlappingPresenceTemplates:
     METHOD = "presence.getOverlappingPresenceTemplates"
@@ -3964,11 +3980,14 @@ class TestOverlappingPresenceTemplates:
         http = FakeHttpClient()
         http.aula(self.METHOD, ok({"startDate": "2027-01-14", "endDate": ""}))
 
+        from aula.models import RepeatPattern
+
         period = await AulaApiClient(http).get_overlapping_presence_templates(
-            10, date(2027, 1, 14), None, "Weekly"
+            10, date(2027, 1, 14), None, RepeatPattern.WEEKLY
         )
 
         [call] = http.calls(self.METHOD)
+        assert call.query["repeatPattern"] == "weekly"
         assert "endDate" not in call.query
         assert period is not None
         assert period.end_date is None
