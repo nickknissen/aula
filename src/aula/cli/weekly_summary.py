@@ -1,5 +1,6 @@
 import datetime
 import enum
+import functools
 from collections import defaultdict
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
@@ -37,12 +38,11 @@ from ..utils.output import (
     print_empty,
     print_error,
 )
-from ..widgets import EasyIQChildNotInPortal, WidgetContext, easyiq_child_user_ids
+from ..widgets import WidgetContext, easyiq_child_user_ids
 from ._app import _get_client, async_cmd, cli
+from ._easyiq import EasyIQFamily, easyiq_per_child
 from ._helpers import (
-    EASYIQ_ERRORS,
     UnreadThreads,
-    _child_institution_filter,
     _children_named,
     _docendo_plan_lines,
     _docendo_plans_for_child,
@@ -141,17 +141,15 @@ async def build_weekly_summary(
         return summary
 
     try:
-        widget_ctx = WidgetContext.from_children(prof.children, await client.get_profile_context())
+        profile_context = await client.get_profile_context()
+        widget_ctx = WidgetContext.from_children(prof.children, profile_context)
     except (HttpRequestError, ValueError) as e:
         summary.widget_error = str(e)
         return summary
     child_filter, institution_filter, session_uuid = widget_ctx
-
-    try:
-        all_child_user_ids = easyiq_child_user_ids(await client.get_profile_context())
-    except HttpRequestError as e:
-        _LOGGER.warning("Could not read children for the EasyIQ child filter: %s", e)
-        all_child_user_ids = []
+    easyiq_family = EasyIQFamily(
+        week, session_uuid, institution_filter, easyiq_child_user_ids(profile_context)
+    )
 
     if only_selected_children:
         selected_user_ids = {c.user_id for c in children if c.user_id}
@@ -204,58 +202,42 @@ async def build_weekly_summary(
     if WeeklySummaryProvider.EASYIQ in enabled and (
         widget_id := await _first_available_widget(client, EASYIQ_WEEKPLAN_WIDGETS)
     ):
-        summary.easyiq_weekplan = []
-        for c in children:
-            if not c.user_id:
-                continue
-            try:
-                appointments = await client.widgets.get_easyiq_weekplan(
-                    week,
-                    session_uuid,
-                    _child_institution_filter(c, institution_filter),
-                    c.user_id,
-                    child_profile_id=str(c.id),
-                    all_child_user_ids=all_child_user_ids,
-                    all_institution_filter=institution_filter,
-                    widget_id=widget_id,
-                )
-            except EasyIQChildNotInPortal:
-                # Expected for children whose institution is not on EasyIQ.
-                # The summary spans every provider, so an absence that is
-                # normal does not belong in its output.
-                _LOGGER.info("EasyIQ has no identity for %s; no weekly plan", c.name)
-                continue
-            except EASYIQ_ERRORS as e:
-                _LOGGER.warning("Could not fetch EasyIQ weekplan for %s: %s", c.name, e)
-                continue
-            if appointments:
-                summary.easyiq_weekplan.append((c, appointments))
+        # A child whose institution is not on EasyIQ is normal; the summary spans every
+        # provider, so that absence is logged rather than printed.
+        summary.easyiq_weekplan = [
+            (c, appointments)
+            async for c, appointments in easyiq_per_child(
+                children,
+                functools.partial(client.widgets.get_easyiq_weekplan, widget_id=widget_id),
+                easyiq_family,
+                on_not_in_portal=lambda c: _LOGGER.info(
+                    "EasyIQ has no identity for %s; no weekly plan", c.name
+                ),
+                on_error=lambda c, e: _LOGGER.warning(
+                    "Could not fetch EasyIQ weekplan for %s: %s", c.name, e
+                ),
+            )
+            if appointments
+        ]
 
     if WeeklySummaryProvider.EASYIQ_HOMEWORK in enabled and await _has_widget(
         client, WIDGET_EASYIQ_HOMEWORK
     ):
-        summary.easyiq_homework = []
-        for c in children:
-            if not c.user_id:
-                continue
-            try:
-                homework = await client.widgets.get_easyiq_homework(
-                    week,
-                    session_uuid,
-                    _child_institution_filter(c, institution_filter),
-                    c.user_id,
-                    child_profile_id=str(c.id),
-                    all_child_user_ids=all_child_user_ids,
-                    all_institution_filter=institution_filter,
-                )
-            except EasyIQChildNotInPortal:
-                _LOGGER.info("EasyIQ has no identity for %s; no homework", c.name)
-                continue
-            except EASYIQ_ERRORS as e:
-                _LOGGER.warning("Could not fetch EasyIQ homework for %s: %s", c.name, e)
-                continue
-            if homework:
-                summary.easyiq_homework.append((c, homework))
+        summary.easyiq_homework = [
+            (c, homework)
+            async for c, homework in easyiq_per_child(
+                children,
+                client.widgets.get_easyiq_homework,
+                easyiq_family,
+                on_not_in_portal=lambda c: _LOGGER.info(
+                    "EasyIQ has no identity for %s; no homework", c.name
+                ),
+                on_error=lambda c, e: _LOGGER.warning(
+                    "Could not fetch EasyIQ homework for %s: %s", c.name, e
+                ),
+            )
+            if homework
+        ]
 
     return summary
 
