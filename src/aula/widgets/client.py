@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from html import escape
 from typing import Any, Protocol
 from urllib.parse import urljoin
 
@@ -257,21 +258,32 @@ def _parse_calendar_events(payload: Any) -> list[EasyIQCalendarEvent] | None:
 
 
 def _find_week_plan_text(payload: Any) -> str | None:
-    """Return the visible week text from a ``WeekPlan`` body, or None if unreadable.
-
-    The controller answers with one entry per class under ``WeekPlans``; the
-    visible one carries the text the week plan shows. ``None`` means the body
-    is not a shape we know, which is how an error answer arrives. A readable
-    body whose class has no visible text returns "", which is a real answer.
-    """
-    if not isinstance(payload, dict) or "WeekPlans" not in payload:
+    """Return the visible week text as HTML, or None when the body is unreadable."""
+    if not isinstance(payload, dict):
         return None
-    for entry in payload.get("WeekPlans") or []:
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("IsVisible") and isinstance(entry.get("Text"), str) and entry["Text"].strip():
-            return entry["Text"]
-    return ""
+    if payload.get("Show"):
+        entries = [payload]
+    elif "WeekPlans" in payload:
+        entries = payload["WeekPlans"] or []
+    else:
+        return None
+    if not isinstance(entries, list):
+        return None
+
+    visible = [
+        entry
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("IsVisible")
+        and isinstance(entry.get("Text"), str)
+        and entry["Text"].strip()
+    ]
+    if len(visible) == 1:
+        return visible[0]["Text"]
+    return "".join(
+        f"<h2>{escape(str(entry.get('ActivityName') or ''))}</h2>{entry['Text']}"
+        for entry in visible
+    )
 
 
 def _log_unreadable_body(source: str, payload: Any, **context: str) -> None:
@@ -890,7 +902,7 @@ class AulaWidgetsClient:
             )
         return actual
 
-    async def _get_easyiq_events(
+    async def _get_easyiq_week[T](
         self,
         *,
         path: str,
@@ -902,10 +914,10 @@ class AulaWidgetsClient:
         all_child_user_ids: list[str],
         guardian_login: str,
         widget_id: str,
+        parse: Callable[[Any], T | None],
+        empty: T,
         all_institution_filter: list[str] | None = None,
-        parse: Callable[[Any], Any | None] = _parse_calendar_events,
-        empty: Any = None,
-    ) -> Any:
+    ) -> T:
         """Read one of the EasyIQ portal's week controllers for a child.
 
         Which child the portal answers for is server-side session state, so
@@ -980,7 +992,7 @@ class AulaWidgetsClient:
                 empty=empty,
             )
 
-    async def _read_easyiq_week(
+    async def _read_easyiq_week[T](
         self,
         context: _EasyIQContext,
         *,
@@ -990,9 +1002,9 @@ class AulaWidgetsClient:
         child_profile_id: str,
         widget_id: str,
         easyiq_child_id: str | None,
-        parse: Callable[[Any], Any | None] = _parse_calendar_events,
-        empty: Any = None,
-    ) -> Any:
+        parse: Callable[[Any], T | None],
+        empty: T,
+    ) -> T:
         """Issue the week read itself, for the child the session is on.
 
         Called with :attr:`_easyiq_child_lock` held and the switch already
@@ -1010,7 +1022,7 @@ class AulaWidgetsClient:
         base_headers = self.easyiq_headers(context)
         params = {"date": monday_of_week(week), **extra_params}
 
-        first_empty: Any = None
+        first_empty: T | None = None
         last_error: Exception | None = None
         unreadable: list[Any] = []
 
@@ -1061,7 +1073,7 @@ class AulaWidgetsClient:
             return first_empty
         if last_error is not None:
             raise last_error
-        return [] if empty is None else empty
+        return empty
 
     async def get_easyiq_calendar_events(
         self,
@@ -1080,7 +1092,9 @@ class AulaWidgetsClient:
         This controller carries the weekly plan only. Homework has its own,
         see :meth:`get_easyiq_homework_events`.
         """
-        return await self._get_easyiq_events(
+        return await self._get_easyiq_week(
+            parse=_parse_calendar_events,
+            empty=[],
             path=EASYIQ_CALENDAR_PATH,
             extra_params={
                 "activityFilter": "-1",
@@ -1116,7 +1130,9 @@ class AulaWidgetsClient:
         homework widget's own controller. Guardians send an empty
         ``activityFilter``, which is what the widget itself does.
         """
-        return await self._get_easyiq_events(
+        return await self._get_easyiq_week(
+            parse=_parse_calendar_events,
+            empty=[],
             path=EASYIQ_HOMEWORK_PATH,
             extra_params={"activityFilter": ""},
             week=week,
@@ -1235,21 +1251,18 @@ class AulaWidgetsClient:
     ) -> str:
         """Fetch the week plan's general text ("Generelt om ugen") as HTML.
 
-        The calendar controllers only serve the lesson grid. The general text
-        the week plan shows lives in the portal's ``WeekPlan`` controller, one
-        entry per class, where the visible entry's ``Text`` is what the week
-        plan displays. The read shares session setup, child switch and the
-        identifier loop with the other EasyIQ reads through
-        ``_get_easyiq_events``; only the parser differs. Returns ``""`` when
-        the child's class has no visible text this week, a normal state.
+        Returns ``""`` when no text is visible this week. When several classes
+        have a text, each one follows an ``<h2>`` with the class name.
 
         Raises :class:`EasyIQChildNotInPortal` when the portal knows no such
         child, and :class:`EasyIQChildrenUnidentified` when a multi-child
         account's children could not be identified.
         """
-        return await self._get_easyiq_events(
+        return await self._get_easyiq_week(
+            parse=_find_week_plan_text,
+            empty="",
             path=EASYIQ_WEEKPLAN_TEXT_PATH,
-            extra_params={},
+            extra_params={"activityFilter": ""},
             week=week,
             institution_filter=institution_filter,
             child_profile_id=child_profile_id,
@@ -1258,8 +1271,6 @@ class AulaWidgetsClient:
             guardian_login=session_uuid,
             widget_id=widget_id,
             all_institution_filter=all_institution_filter,
-            parse=_find_week_plan_text,
-            empty="",
         )
 
     async def get_easyiq_homework(

@@ -721,12 +721,13 @@ class TestWidgetsClient:
                 200,
                 {
                     "WeekPlans": [
+                        {"ActivityName": "1A", "Text": "<p>Kladde</p>", "IsVisible": False},
                         {
                             "ActivityName": "1B",
                             "Text": "<p>Matematik: nyt forløb</p>",
                             "IsVisible": True,
                             "Beskrivelse": "Generelt om ugen",
-                        }
+                        },
                     ]
                 },
             ),
@@ -743,7 +744,56 @@ class TestWidgetsClient:
         assert text == "<p>Matematik: nyt forløb</p>"
         [request] = http.requests_to(EASYIQ_WEEKPLAN_TEXT_URL)
         assert request.params["loginId"] == "4242"
+        assert request.params["activityFilter"] == ""
         assert request.headers["x-child"] == "child-user-1"
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            pytest.param(
+                {
+                    "Show": False,
+                    "WeekPlans": [
+                        {"ActivityName": "1A & 1B", "Text": "<p>Et</p>", "IsVisible": True},
+                        {"ActivityName": "1C", "Text": "<p>To</p>", "IsVisible": True},
+                    ],
+                },
+                "<h2>1A &amp; 1B</h2><p>Et</p><h2>1C</h2><p>To</p>",
+                id="several-classes",
+            ),
+            pytest.param(
+                {
+                    "Show": True,
+                    "Text": "<p>Fælles</p>",
+                    "IsVisible": True,
+                    "WeekPlans": [{"ActivityName": "1B", "Text": "<p>Et</p>", "IsVisible": True}],
+                },
+                "<p>Fælles</p>",
+                id="top-level-text-replaces-the-classes",
+            ),
+            pytest.param(
+                {"Show": True, "Text": "<p>Kladde</p>", "IsVisible": False, "WeekPlans": []},
+                "",
+                id="hidden-top-level-text",
+            ),
+            pytest.param({"Show": False, "WeekPlans": None}, "", id="null-list"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_get_easyiq_weekplan_text_shows_what_the_widget_shows(
+        self, client, http, body, expected
+    ):
+        http.route(EASYIQ_WEEKPLAN_TEXT_URL, HttpResponse(200, body))
+
+        text = await client.widgets.get_easyiq_weekplan_text(
+            week="2026-W09",
+            session_uuid="guardian-1",
+            institution_filter=["inst-1"],
+            child_id="child-user-1",
+            child_profile_id="4242",
+        )
+
+        assert text == expected
 
     @pytest.mark.asyncio
     async def test_get_easyiq_weekplan_text_empty_when_no_visible_text(self, client, http):
@@ -765,12 +815,19 @@ class TestWidgetsClient:
 
         assert text == ""
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"ErrorCode": "1", "ErrorDescription": "No license for this school"},
+            {"WeekPlans": "error"},
+            {"WeekPlans": {"Text": "<p>Et</p>"}},
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_get_easyiq_weekplan_text_warns_on_an_unreadable_body(self, client, http, caplog):
-        http.route(
-            EASYIQ_WEEKPLAN_TEXT_URL,
-            HttpResponse(200, {"ErrorCode": "1", "ErrorDescription": "No license for this school"}),
-        )
+    async def test_get_easyiq_weekplan_text_warns_on_an_unreadable_body(
+        self, client, http, caplog, body
+    ):
+        http.route(EASYIQ_WEEKPLAN_TEXT_URL, HttpResponse(200, body))
 
         with caplog.at_level(logging.WARNING):
             text = await client.widgets.get_easyiq_weekplan_text(
