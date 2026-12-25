@@ -1,5 +1,7 @@
 """Test doubles that sit at the HttpClient seam."""
 
+import base64
+import json
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -71,6 +73,11 @@ def http_status(
 ) -> HttpResponse:
     """A bare HTTP answer, such as a 410 or a 503 from in front of Aula."""
     return HttpResponse(status_code, data, dict(headers or {}))
+
+
+def make_jwt(claims: Any) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"header.{payload}.signature"
 
 
 class FakeHttpClient:
