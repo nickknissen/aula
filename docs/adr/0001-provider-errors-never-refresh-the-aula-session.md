@@ -13,6 +13,12 @@ The one exception is Meebook. It reports an expired widget token as HTTP 200 wit
 `{"message": "JWT-Token expired, please renew."}`. The Meebook reader alone refreshes the Aula
 session, mints a new token and retries once.
 
+An expired token from Aula itself is not a provider error. When a new widget token's `exp` has
+already passed, `get_widget_token` refreshes the Aula session and mints once more, before any
+provider sees the token. If the second token has expired too, it is used as it is, and that widget
+causes no more refreshes until Aula gives it a valid token. So a wrong clock on the host costs one
+refresh per widget, not one per read.
+
 ## Considered options
 
 - **Refresh the Aula session and retry on any provider 401.** This is what happened before. It

@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import logging
+import time
 from datetime import UTC, date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -27,7 +28,7 @@ from aula.http import (
 )
 from aula.http_httpx import HttpxHttpClient
 from aula.models.unconfirmed import UnconfirmedKind, UnconfirmedShape, collect_unconfirmed
-from tests.fakes import FakeHttpClient, Request, http_status, ok, rejected
+from tests.fakes import FakeHttpClient, Request, http_status, make_jwt, ok, rejected
 
 PROFILES = "profiles.getProfilesByLogin"
 CONTEXT = "profiles.getProfileContext"
@@ -1137,6 +1138,105 @@ class TestGetWidgetToken:
         with pytest.raises(AulaResponseError) as exc_info:
             await client.get_widget_token("0030")
         assert exc_info.value.status_code == 200
+
+
+class TestGetWidgetTokenExpired:
+    EXPIRED = make_jwt({"exp": 1})
+    VALID = make_jwt({"exp": time.time() + 3600})
+
+    @pytest.fixture
+    def http(self):
+        http = FakeHttpClient()
+        http.aula(PROFILES, ok({}))
+        http.aula(CONTEXT, ok({}))
+        return http
+
+    @pytest.fixture
+    def refresh(self):
+        return AsyncMock(return_value="new-access-token")
+
+    @pytest.fixture
+    def client(self, http, refresh):
+        return AulaApiClient(http, on_token_refresh=refresh)
+
+    @pytest.mark.asyncio
+    async def test_refreshes_the_session_and_mints_again(self, client, http, refresh):
+        http.aula(AULA_TOKEN, ok(self.EXPIRED), ok(self.VALID))
+
+        assert await client.get_widget_token("0030") == self.VALID
+        refresh.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_a_valid_token_does_not_refresh(self, client, http, refresh):
+        http.aula(AULA_TOKEN, ok(self.VALID))
+
+        assert await client.get_widget_token("0030") == self.VALID
+        refresh.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_token_that_stays_expired_refreshes_only_once(
+        self, client, http, refresh, caplog
+    ):
+        http.aula(AULA_TOKEN, ok(self.EXPIRED))
+
+        assert await client.get_widget_token("0030") == self.EXPIRED
+        assert await client.get_widget_token("0030") == self.EXPIRED
+
+        refresh.assert_awaited_once_with()
+        assert "Aula issued an expired token for widget 0030" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_valid_token_allows_a_later_refresh(self, client, http, refresh):
+        http.aula(
+            AULA_TOKEN,
+            ok(self.EXPIRED),
+            ok(self.EXPIRED),
+            ok(self.VALID),
+            ok(self.EXPIRED),
+            ok(self.VALID),
+        )
+
+        tokens = [await client.get_widget_token("0030") for _ in range(3)]
+
+        assert tokens == [self.EXPIRED, self.VALID, self.VALID]
+        assert refresh.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_concurrent_reads_share_one_refresh(self, client, http, refresh):
+        both_minted = asyncio.Barrier(2)
+        minted = []
+        mint = client._mint_widget_token
+
+        async def mint_together(widget_id):
+            token = await mint(widget_id)
+            minted.append(widget_id)
+            if len(minted) <= 2:
+                await both_minted.wait()
+            return token
+
+        http.aula(AULA_TOKEN, ok(self.EXPIRED), ok(self.EXPIRED), ok(self.VALID))
+        with patch.object(client, "_mint_widget_token", mint_together):
+            tokens = await asyncio.gather(
+                client.get_widget_token("0030"), client.get_widget_token("0004")
+            )
+
+        assert tokens == [self.VALID, self.VALID]
+        refresh.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_without_a_refresh_callback_the_token_is_returned(self, http):
+        http.aula(AULA_TOKEN, ok(self.EXPIRED))
+
+        assert await AulaApiClient(http).get_widget_token("0030") == self.EXPIRED
+        assert len(http.calls(AULA_TOKEN)) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_refresh_asks_for_a_new_login(self, client, http, refresh):
+        refresh.side_effect = AulaLoginRequiredError("refresh rejected", 400)
+        http.aula(AULA_TOKEN, ok(self.EXPIRED))
+
+        with pytest.raises(AulaLoginRequiredError):
+            await client.get_widget_token("0030")
 
 
 def client_answering(response):

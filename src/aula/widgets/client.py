@@ -1,6 +1,4 @@
 import asyncio
-import base64
-import json
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -58,6 +56,7 @@ from ..utils.diagnostics import (
     describe_payload,
     warn_skipped,
 )
+from ..utils.jwt import jwt_claims
 from ..utils.week import monday_of_week
 from ._sso import MAX_SAML_HOPS, SSO_HEADERS, find_saml_form
 from ._transport import ProviderTransport
@@ -204,12 +203,7 @@ def _zero_padded_week(week: str) -> str:
 
 def _jwt_subject(jwt: str) -> str | None:
     """Return the unverified ``sub`` claim of a JWT, or ``None``."""
-    try:
-        payload = jwt.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    except IndexError, ValueError:
-        return None
-    sub = claims.get("sub") if isinstance(claims, dict) else None
+    sub = jwt_claims(jwt).get("sub")
     return sub if isinstance(sub, str) and sub else None
 
 

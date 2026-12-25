@@ -84,6 +84,7 @@ from .models.pagination import PaginationResult, TerminationReason
 from .models.unconfirmed import UnconfirmedKind, report_unconfirmed, shareable
 from .utils.dates import aula_today
 from .utils.diagnostics import compact_payload_for_log, credential_logger
+from .utils.jwt import jwt_expired
 from .utils.mapping import get_in
 from .utils.pagination import PaginationState
 from .widgets import AulaWidgetsClient
@@ -404,6 +405,7 @@ class AulaApiClient:
         )
         self.api_url = f"{API_URL}{API_VERSION}"
         self._api_version_lock = asyncio.Lock()
+        self._widgets_kept_expired: set[str] = set()
         self.widgets: AulaWidgetsClient = AulaWidgetsClient(self)
 
     @property
@@ -2260,7 +2262,29 @@ class AulaApiClient:
 
         Returns the raw JWT, with no ``Bearer `` prefix: each provider puts it
         in its own header. Raises ``AulaResponseError`` when the answer holds no token.
+
+        A token that has already expired refreshes the Aula session and is minted
+        again, once. If that does not help, the expired token is returned, and the
+        widget is not refreshed for again until Aula issues it a valid token.
         """
+        observed_generation = self._auth_generation
+        token = await self._mint_widget_token(widget_id)
+        if (
+            jwt_expired(token)
+            and widget_id not in self._widgets_kept_expired
+            and await self._refresh_authentication(observed_generation)
+        ):
+            token = await self._mint_widget_token(widget_id)
+            if jwt_expired(token):
+                self._widgets_kept_expired.add(widget_id)
+
+        if jwt_expired(token):
+            _LOGGER.warning("Aula issued an expired token for widget %s", widget_id)
+        else:
+            self._widgets_kept_expired.discard(widget_id)
+        return token
+
+    async def _mint_widget_token(self, widget_id: str) -> str:
         resp = await self._aula_call("aulaToken.getAulaToken", params={"widgetId": widget_id})
         token = _response_body(resp).get("data")
         if not isinstance(token, str) or not token:
