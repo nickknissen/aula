@@ -105,6 +105,7 @@ aula --output json overview
 aula --output json overview --child-id 12345
 ```
 Returns: list of daily overview objects with status, check-in/out times, location.
+An object has `closed` when the institution is closed today. Ignore its planned times then.
 
 #### `calendar` — Schedule / events
 ```bash

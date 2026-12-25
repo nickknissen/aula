@@ -48,10 +48,13 @@ def _resolve_week(week: str | None) -> str:
 
 
 async def _fetch_closed_days(
-    client: AulaApiClient, children: list[Child], first: datetime.date, last: datetime.date
+    client: AulaApiClient,
+    institution_codes: Iterable[str | None],
+    first: datetime.date,
+    last: datetime.date,
 ) -> list[ClosedDay]:
-    """The closed periods at the children's institutions that overlap ``first`` to ``last``."""
-    codes = list(dict.fromkeys(c.institution_code for c in children if c.institution_code))
+    """The closed periods at the institutions that overlap ``first`` to ``last``."""
+    codes = list(dict.fromkeys(code for code in institution_codes if code))
     if not codes:
         return []
     try:
