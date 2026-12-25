@@ -1,5 +1,7 @@
 """Tests for aula.models.daily_overview."""
 
+import pytest
+
 from aula.models.daily_overview import DailyOverview
 from aula.models.presence import PresenceState
 from aula.models.presence_location import PresenceLocation
@@ -54,6 +56,28 @@ def test_daily_overview_from_dict_full():
     assert overview.institution_profile.institution_name == "School"
     assert overview.main_group is not None
     assert overview.main_group.name == "Class A"
+    assert overview._raw is data
+
+
+@pytest.mark.parametrize(
+    ("status", "times"),
+    [
+        (PresenceState.NOT_PRESENT, (None, None)),
+        (PresenceState.NOT_ARRIVED, (None, None)),
+        (PresenceState.PRESENT, ("08:00", "16:00")),
+        (PresenceState.CHECKED_OUT, ("08:00", "16:00")),
+    ],
+)
+def test_daily_overview_has_no_check_in_times_before_the_child_arrives(status, times):
+    data = {
+        "status": status.value,
+        "checkInTime": "08:00",
+        "checkOutTime": "16:00",
+        "entryTime": "07:55",
+    }
+    overview = DailyOverview.from_dict(data)
+    assert (overview.check_in_time, overview.check_out_time) == times
+    assert overview.entry_time == "07:55"
     assert overview._raw is data
 
 

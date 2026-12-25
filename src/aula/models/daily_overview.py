@@ -47,15 +47,18 @@ class DailyOverview(AulaDataClass):
     def from_dict(cls, raw_data: dict[str, Any]) -> DailyOverview:
         inst_data = raw_data.get("institutionProfile")
         mg_data = raw_data.get("mainGroup")
+        status = PresenceState.read(raw_data.get("status"))
+        # Aula can leave an earlier day's times on a child who has not arrived today.
+        has_arrived = status not in (PresenceState.NOT_PRESENT, PresenceState.NOT_ARRIVED)
 
         return cls(
             _raw=raw_data,
             id=raw_data.get("id"),
-            status=PresenceState.read(raw_data.get("status")),
+            status=status,
             location=PresenceLocation.parse(raw_data.get("location")),
             sleep_intervals=raw_data.get("sleepIntervals", []),
-            check_in_time=raw_data.get("checkInTime"),
-            check_out_time=raw_data.get("checkOutTime"),
+            check_in_time=raw_data.get("checkInTime") if has_arrived else None,
+            check_out_time=raw_data.get("checkOutTime") if has_arrived else None,
             entry_time=raw_data.get("entryTime"),
             exit_time=raw_data.get("exitTime"),
             exit_with=raw_data.get("exitWith"),
