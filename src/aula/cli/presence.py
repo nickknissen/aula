@@ -100,10 +100,10 @@ async def overview(ctx, child_id):
                     details.append(("Check-in", data.check_in_time))
                 if data.check_out_time:
                     details.append(("Check-out", data.check_out_time))
-                if data.entry_time:
-                    details.append(("Entry", data.entry_time))
-                if data.exit_time:
-                    details.append(("Exit", data.exit_time))
+                if data.planned_entry_time:
+                    details.append(("Entry", data.planned_entry_time))
+                if data.planned_exit_time:
+                    details.append(("Exit", data.planned_exit_time))
                 if data.exit_with:
                     details.append(("Exit with", data.exit_with))
                 if data.location and data.location.name:
@@ -808,11 +808,14 @@ async def presence_templates(ctx, from_date, to_date):
             else:
                 for day in tmpl.day_templates:
                     body_lines: list[str] = []
-                    if day.entry_time or day.exit_time:
-                        times = f"{day.entry_time or '?'} -> {day.exit_time or '?'}"
+                    entry, leave = day.planned_entry_time, day.planned_exit_time
+                    if entry or leave:
+                        times = f"{entry or '?'} -> {leave or '?'}"
                         if day.exit_with:
                             times = f"{times} (picked up by: {day.exit_with})"
                         body_lines.append(times)
+                    elif day.exit_with:
+                        body_lines.append(f"Picked up by: {day.exit_with}")
                     if day.spare_time_activity:
                         sta = day.spare_time_activity
                         body_lines.append(f"Activity: {sta.start_time} - {sta.end_time}")

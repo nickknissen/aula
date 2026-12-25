@@ -215,15 +215,15 @@ def _print_child_day(child_day: ChildDay) -> None:
             echo(f"- Group: {ov.main_group.name}")
 
     # Show actual times from daily overview, with planned times as fallback
-    if ov is not None and ov.entry_time:
-        echo(f"- Entry: {ov.entry_time}")
-    elif day_tmpl and day_tmpl.entry_time:
-        echo(f"- Planned entry: {day_tmpl.entry_time}")
+    if ov is not None and ov.planned_entry_time:
+        echo(f"- Entry: {ov.planned_entry_time}")
+    elif day_tmpl and day_tmpl.planned_entry_time:
+        echo(f"- Planned entry: {day_tmpl.planned_entry_time}")
 
-    if ov is not None and ov.exit_time:
-        echo(f"- Exit: {ov.exit_time}")
-    elif day_tmpl and day_tmpl.exit_time:
-        echo(f"- Planned exit: {day_tmpl.exit_time}")
+    if ov is not None and ov.planned_exit_time:
+        echo(f"- Exit: {ov.planned_exit_time}")
+    elif day_tmpl and day_tmpl.planned_exit_time:
+        echo(f"- Planned exit: {day_tmpl.planned_exit_time}")
 
     if ov is not None and ov.exit_with:
         echo(f"- Picked up by: {ov.exit_with}")
