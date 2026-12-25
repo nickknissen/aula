@@ -116,7 +116,9 @@ async def build_daily_summary(
     describes today, so it is fetched only when ``is_today``.
     """
     templates = await _day_templates(client, children, day.date())
-    closed_days = await _fetch_closed_days(client, children, day.date(), day.date())
+    closed_days = await _fetch_closed_days(
+        client, (c.institution_code for c in children), day.date(), day.date()
+    )
     closed_by_institution = {closed.institution_code: closed for closed in closed_days}
 
     child_days = []

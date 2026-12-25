@@ -1,4 +1,4 @@
-"""The summaries show a closed day as closed, though Aula still sends planned times for it."""
+"""The commands show a closed day as closed, though Aula still sends planned times for it."""
 
 import datetime
 import json
@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from aula.cli.daily_summary import daily_summary
+from aula.cli.presence import overview
 from aula.cli.weekly_summary import weekly_summary
 from aula.http import HttpRequestError
 from aula.models import (
@@ -18,6 +19,7 @@ from aula.models import (
     PresenceWeekTemplate,
     Profile,
 )
+from aula.models.institution_profile import InstitutionProfile
 from tests.cli_support import patch_get_client
 
 FRIDAY = ["--date", "2026-12-25"]
@@ -76,6 +78,58 @@ def _run(command, args, output_format="text"):
     return result.output
 
 
+@pytest.fixture
+def overviews(client, monkeypatch):
+    monkeypatch.setattr("aula.cli.presence.aula_today", lambda: datetime.date(2026, 12, 25))
+    by_child = {
+        child_id: DailyOverview(
+            institution_profile=InstitutionProfile(name=name, institution_code=code),
+            entry_time="08:00:00",
+            exit_time="15:00:00",
+            exit_with="Værge Et",
+        )
+        for child_id, name, code in [(1, "Barn Et", "G90001"), (2, "Barn To", "G90002")]
+    }
+    client.get_daily_overview = AsyncMock(side_effect=by_child.get)
+    return by_child
+
+
+def test_overview_shows_closed_instead_of_the_plan(client, overviews):
+    first, second = _run(overview, []).split("Barn Et")[1].split("Barn To")
+
+    assert "Closed: Juleferie" in first
+    assert "Entry" not in first
+    assert "Exit" not in first
+    assert "Closed" not in second
+    assert "Entry: 08:00:00" in second
+    client.get_closed_days.assert_awaited_once_with(["G90001", "G90002"])
+
+
+def test_overview_of_one_child_by_id_shows_closed(client, overviews):
+    assert "Closed: Juleferie" in _run(overview, ["--child-id", "1"])
+    client.get_profile.assert_not_awaited()
+
+
+def test_overview_json_keeps_the_plan_and_adds_the_closure(client, overviews):
+    first, second = json.loads(_run(overview, [], "json"))
+
+    assert first["closed"]["name"] == "Juleferie"
+    assert first["entry_time"] == "08:00:00"
+    assert "closed" not in second
+
+
+def test_overview_reports_a_child_that_fails_and_still_shows_the_others(client, overviews):
+    client.get_daily_overview.side_effect = [HttpRequestError("Forbidden", 403), overviews[2]]
+    output = _run(overview, [])
+    client.get_daily_overview.side_effect = [HttpRequestError("Forbidden", 403), None]
+    failed, missing = json.loads(_run(overview, [], "json"))
+
+    assert "fetching overview for child 1: Forbidden" in output
+    assert "Entry: 08:00:00" in output
+    assert failed == {"child_id": 1, "error": "Forbidden"}
+    assert missing == {"child_id": 2, "status": "unavailable"}
+
+
 def test_daily_summary_shows_closed_instead_of_the_plan(client):
     first, second = _run(daily_summary, FRIDAY).split("Barn Et")[1].split("Barn To")
 
@@ -99,8 +153,11 @@ def test_daily_summary_ignores_a_closure_on_other_days(client):
     assert "Closed" not in output
 
 
-@pytest.mark.parametrize(("command", "args"), [(daily_summary, FRIDAY), (weekly_summary, WEEK)])
-def test_summaries_survive_a_failed_read(client, command, args):
+@pytest.mark.parametrize(
+    ("command", "args"), [(overview, []), (daily_summary, FRIDAY), (weekly_summary, WEEK)]
+)
+@pytest.mark.usefixtures("overviews")
+def test_commands_survive_a_failed_read(client, command, args):
     client.get_closed_days.side_effect = HttpRequestError("Forbidden", 403)
 
     assert "Closed" not in _run(command, args)

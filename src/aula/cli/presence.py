@@ -29,8 +29,28 @@ from ..utils.output import (
     print_heading,
 )
 from ._app import _get_client, async_cmd, cli
+from ._helpers import _fetch_closed_days
 
 _LOGGER = credential_logger(__name__)
+
+
+async def _overviews(
+    client: AulaApiClient, child_ids: list[int]
+) -> dict[int, DailyOverview | HttpRequestError | None]:
+    """Today's overview per child, or the error that reading it gave."""
+    overviews: dict[int, DailyOverview | HttpRequestError | None] = {}
+    for child_id in child_ids:
+        try:
+            overviews[child_id] = await client.get_daily_overview(child_id)
+        except HttpRequestError as e:
+            overviews[child_id] = e
+    return overviews
+
+
+def _institution_code(overview: DailyOverview | HttpRequestError | None) -> str | None:
+    if isinstance(overview, DailyOverview) and overview.institution_profile:
+        return overview.institution_profile.institution_code
+    return None
 
 
 @cli.command()
@@ -58,70 +78,78 @@ async def overview(ctx, child_id):
                 print_error(f"fetching profile: {e}")
                 return
 
-        if ctx.obj.get("OUTPUT_FORMAT") == "json":
-            results = []
-            for c_id in child_ids:
-                try:
-                    data: DailyOverview | None = await client.get_daily_overview(c_id)
-                    results.append(
-                        dict(data) if data else {"child_id": c_id, "status": "unavailable"}
-                    )
-                except HttpRequestError as e:
-                    results.append({"child_id": c_id, "error": str(e)})
-            echo(to_json(results))
-            return
+        overviews = await _overviews(client, child_ids)
+        today = aula_today()
+        closed_days = await _fetch_closed_days(
+            client, map(_institution_code, overviews.values()), today, today
+        )
+        closed_by_institution = {closed.institution_code: closed for closed in closed_days}
 
-        for i, c_id in enumerate(child_ids):
-            try:
-                data: DailyOverview | None = await client.get_daily_overview(c_id)
-                if data is None:
-                    echo(f"- {child_names.get(c_id, f'Child {c_id}')}: unavailable")
-                    continue
+    if ctx.obj.get("OUTPUT_FORMAT") == "json":
+        results = []
+        for c_id, data in overviews.items():
+            if data is None:
+                results.append({"child_id": c_id, "status": "unavailable"})
+            elif isinstance(data, HttpRequestError):
+                results.append({"child_id": c_id, "error": str(data)})
+            else:
+                entry = dict(data)
+                if closed := closed_by_institution.get(_institution_code(data)):
+                    entry["closed"] = dict(closed)
+                results.append(entry)
+        echo(to_json(results))
+        return
 
-                fallback = (
-                    data.institution_profile.name if data.institution_profile else f"Child {c_id}"
-                )
-                name = child_names.get(c_id, fallback)
-                display_name = name or fallback or f"Child {c_id}"
-                status = data.status.display_name if data.status else "Unknown"
-                ip = data.institution_profile
-                institution = ip.institution_name if ip else None
-                group = data.main_group.name if data.main_group else None
+    for i, (c_id, data) in enumerate(overviews.items()):
+        if data is None:
+            echo(f"- {child_names.get(c_id, f'Child {c_id}')}: unavailable")
+            continue
+        if isinstance(data, HttpRequestError):
+            print_error(f"fetching overview for child {c_id}: {data}")
+            continue
 
-                if i == 0:
-                    print_heading("Overview")
+        ip = data.institution_profile
+        fallback = ip.name if ip else f"Child {c_id}"
+        name = child_names.get(c_id, fallback)
+        display_name = name or fallback or f"Child {c_id}"
+        status = data.status.display_name if data.status else "Unknown"
+        institution = ip.institution_name if ip else None
+        group = data.main_group.name if data.main_group else None
 
-                echo(format_row(display_name, status))
-                if institution or group:
-                    echo(f"  {' / '.join(filter(None, [institution, group]))}")
+        if i == 0:
+            print_heading("Overview")
 
-                details = []
-                if data.check_in_time:
-                    details.append(("Check-in", data.check_in_time))
-                if data.check_out_time:
-                    details.append(("Check-out", data.check_out_time))
-                if data.planned_entry_time:
-                    details.append(("Entry", data.planned_entry_time))
-                if data.planned_exit_time:
-                    details.append(("Exit", data.planned_exit_time))
-                if data.exit_with:
-                    details.append(("Exit with", data.exit_with))
-                if data.location and data.location.name:
-                    details.append(("Location", data.location.name))
-                if data.comment:
-                    details.append(("Comment", data.comment))
+        echo(format_row(display_name, status))
+        if institution or group:
+            echo(f"  {' / '.join(filter(None, [institution, group]))}")
 
-                if details:
-                    for label, value in details:
-                        echo(f"  {label}: {value}")
-                else:
-                    echo("  No additional details.")
+        details = []
+        if data.check_in_time:
+            details.append(("Check-in", data.check_in_time))
+        if data.check_out_time:
+            details.append(("Check-out", data.check_out_time))
+        if closed := closed_by_institution.get(_institution_code(data)):
+            details.append(("Closed", closed.name or "yes"))
+        else:
+            if data.planned_entry_time:
+                details.append(("Entry", data.planned_entry_time))
+            if data.planned_exit_time:
+                details.append(("Exit", data.planned_exit_time))
+            if data.exit_with:
+                details.append(("Exit with", data.exit_with))
+        if data.location and data.location.name:
+            details.append(("Location", data.location.name))
+        if data.comment:
+            details.append(("Comment", data.comment))
 
-                if i < len(child_ids) - 1:
-                    echo()
+        if details:
+            for label, value in details:
+                echo(f"  {label}: {value}")
+        else:
+            echo("  No additional details.")
 
-            except HttpRequestError as e:
-                print_error(f"fetching overview for child {c_id}: {e}")
+        if i < len(overviews) - 1:
+            echo()
 
 
 def _format_time(raw: str | None) -> str:

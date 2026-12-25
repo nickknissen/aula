@@ -139,7 +139,9 @@ async def build_weekly_summary(
     summary = WeeklySummary(
         events=events,
         unread=await _fetch_unread_threads(client, with_messages=with_thread_messages),
-        closed_days=await _fetch_closed_days(client, children, week_start.date(), week_end.date()),
+        closed_days=await _fetch_closed_days(
+            client, (c.institution_code for c in children), week_start.date(), week_end.date()
+        ),
     )
     if not enabled:
         return summary
