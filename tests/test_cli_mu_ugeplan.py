@@ -52,6 +52,7 @@ def client(monkeypatch):
     fake.get_profile_context = AsyncMock(return_value={"data": {"userId": "guardian-login"}})
     fake.get_widgets = AsyncMock()
     fake.get_calendar_events = AsyncMock(return_value=[])
+    fake.get_closed_days = AsyncMock(return_value=[])
     fake.get_message_threads = AsyncMock(return_value=[])
     fake.widgets.get_ugeplan = AsyncMock(return_value=[person])
     fake.__aenter__ = AsyncMock(return_value=fake)

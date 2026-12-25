@@ -1299,6 +1299,7 @@ OBJECT_READS = {
     "get_messages_for_thread": lambda c: c.get_messages_for_thread("1000001"),
     "get_calendar_event": lambda c: c.get_calendar_event(1000001),
     "get_group": lambda c: c.get_group(1000001),
+    "get_closed_days": lambda c: c.get_closed_days(["G90001"]),
     "get_posts": lambda c: c.get_posts([1000001]),
     "get_post": lambda c: c.get_post(1000001),
     "get_message_info": lambda c: c.get_message_info("1000001", "1000001"),
@@ -1328,6 +1329,11 @@ NESTED_LIST_READS = [
     pytest.param(OBJECT_READS["get_message_threads"], {"threads": "t1"}, id="get_message_threads"),
     pytest.param(
         OBJECT_READS["get_messages_for_thread"], {"messages": "m1"}, id="get_messages_for_thread"
+    ),
+    pytest.param(
+        OBJECT_READS["get_closed_days"],
+        {"institutionClosedDays": "institution"},
+        id="get_closed_days",
     ),
     pytest.param(OBJECT_READS["get_posts"], {"posts": "post"}, id="get_posts"),
     pytest.param(OBJECT_READS["find_recipients"], {"results": "hit"}, id="find_recipients"),
@@ -3059,6 +3065,86 @@ class TestGetVacationRegistrations:
         http.aula(VACATIONS, ok(None))
 
         assert await client.get_vacation_registrations([201]) == []
+
+
+class TestGetClosedDays:
+    """Tests for AulaApiClient.get_closed_days method."""
+
+    METHOD = "presence.getClosedDays"
+
+    @pytest.fixture
+    def http(self):
+        return FakeHttpClient()
+
+    @pytest.fixture
+    def client(self, http):
+        return AulaApiClient(http)
+
+    @staticmethod
+    def _institution(code, closed_days):
+        return {"institutionCode": code, "closedDaysOverview": {"closedDays": closed_days}}
+
+    @pytest.mark.asyncio
+    async def test_flattens_institutions_and_keeps_their_code(self, client, http):
+        christmas = {
+            "id": 1,
+            "startDate": "2026-12-23",
+            "endDate": "2027-01-03",
+            "name": "Juleferie",
+        }
+        easter = {"id": 2, "startDate": "2027-03-22", "endDate": "2027-03-29", "name": "Påske"}
+        http.aula(
+            self.METHOD,
+            ok(
+                {
+                    "institutionClosedDays": [
+                        self._institution("G90001", [christmas, easter]),
+                        self._institution("G90002", [christmas]),
+                        {"institutionCode": "G90003", "closedDaysOverview": None},
+                    ]
+                }
+            ),
+        )
+
+        result = await client.get_closed_days(["G90001", "G90002", "G90003"])
+
+        assert [(c.institution_code, c.name) for c in result] == [
+            ("G90001", "Juleferie"),
+            ("G90001", "Påske"),
+            ("G90002", "Juleferie"),
+        ]
+        assert (result[0].start_date, result[0].end_date) == (
+            date(2026, 12, 23),
+            date(2027, 1, 3),
+        )
+        assert http.calls(self.METHOD)[0].query["institutionCodes[]"] == [
+            "G90001",
+            "G90002",
+            "G90003",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_skips_a_period_without_a_readable_date(self, client, http):
+        closed_days = [
+            {"startDate": None, "endDate": "2026-12-24"},
+            {"startDate": "2026-12-23", "endDate": "2026-12-24"},
+        ]
+        http.aula(
+            self.METHOD,
+            ok({"institutionClosedDays": [self._institution("G90001", closed_days)]}),
+        )
+
+        assert len(await client.get_closed_days(["G90001"])) == 1
+
+    @pytest.mark.asyncio
+    async def test_raises_when_no_period_can_be_read(self, client, http):
+        http.aula(
+            self.METHOD,
+            ok({"institutionClosedDays": [self._institution("G90001", [{"id": 1}])]}),
+        )
+
+        with pytest.raises(AulaResponseError):
+            await client.get_closed_days(["G90001"])
 
 
 class TestGetActivityOverview:

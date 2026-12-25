@@ -62,6 +62,7 @@ def client(monkeypatch):
     fake.get_profile_context = AsyncMock(return_value={"data": {"userId": "guardian-login"}})
     fake.get_widgets = AsyncMock(return_value=[MagicMock(widget_id="0057")])
     fake.get_calendar_events = AsyncMock(return_value=[])
+    fake.get_closed_days = AsyncMock(return_value=[])
     fake.get_message_threads = AsyncMock(return_value=[])
     fake.widgets.get_docendo_weekplan = AsyncMock(
         return_value=[_plan("4A", "Vi læser højt"), _plan("7C", "Fremmed klasse")]

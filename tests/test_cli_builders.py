@@ -48,6 +48,7 @@ def _event(title: str, start_hour: int) -> CalendarEvent:
 def _client(children: list[Child]) -> MagicMock:
     client = MagicMock()
     client.get_calendar_events = AsyncMock(return_value=[])
+    client.get_closed_days = AsyncMock(return_value=[])
     client.get_message_threads = AsyncMock(return_value=[])
     client.get_profile_context = AsyncMock(return_value={"data": {"userId": "guardian"}})
     client.get_widgets = AsyncMock(return_value=[])
