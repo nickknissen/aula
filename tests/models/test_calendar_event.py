@@ -2,6 +2,8 @@
 
 import datetime
 
+import pytest
+
 from aula.models.calendar_event import CalendarEvent, merge_duplicate_lessons
 
 
@@ -90,6 +92,7 @@ def _event(
     profiles: list[int] | None = None,
     has_substitute: bool = False,
     substitute: str | None = None,
+    lesson_status: str | None = None,
 ) -> CalendarEvent:
     """Build a lesson row, defaulting to the shape Aula duplicates per adult."""
     return CalendarEvent(
@@ -105,6 +108,7 @@ def _event(
         teacher_names=[teacher] if teacher else [],
         substitute_names=[substitute] if substitute else [],
         belongs_to_profiles=profiles or [],
+        lesson_status=lesson_status,
     )
 
 
@@ -218,6 +222,22 @@ def test_merge_reports_a_substitute_from_any_row():
     assert merged[0].has_substitute is True
     assert merged[0].substitute_names == ["Vikar"]
     assert merged[0].substitute_name == "Vikar"
+
+
+@pytest.mark.parametrize(
+    ("statuses", "merged_status"),
+    [
+        (["cancelled", "cancelled"], "cancelled"),
+        (["cancelled", "normal"], "normal"),
+        (["normal", "cancelled"], "normal"),
+    ],
+)
+def test_merge_cancels_a_lesson_only_when_every_row_is_cancelled(statuses, merged_status):
+    [merged] = merge_duplicate_lessons(
+        [_event(i, teacher=f"Lærer {i}", lesson_status=s) for i, s in enumerate(statuses)]
+    )
+
+    assert merged.lesson_status == merged_status
 
 
 def test_merge_deduplicates_repeated_teacher_names():

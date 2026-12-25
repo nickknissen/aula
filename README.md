@@ -341,6 +341,9 @@ every child it names. Booked parent meetings show at each child's booked slot.
 `CalendarEvent.belongs_to_profiles` names every child an event belongs to;
 `belongs_to` is only the first.
 
+A cancelled lesson stays in the list. `CalendarEvent.is_cancelled` is true for it, and
+`lesson_status` holds Aula's own value. The calendar and the summaries mark it `(cancelled)`.
+
 ### Presence
 
 | Command | Description |

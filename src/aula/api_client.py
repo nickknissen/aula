@@ -1560,7 +1560,8 @@ class AulaApiClient:
         teacher = self._find_participant_by_role(lesson, "primaryTeacher")
         substitute = self._find_participant_by_role(lesson, "substituteTeacher")
 
-        has_substitute = lesson.get("lessonStatus", "").lower() == "substitute"
+        status = lesson.get("lessonStatus")
+        lesson_status = status.lower() if isinstance(status, str) else None
         location = get_in(event, "primaryResource.name")
         profiles = _profile_ids(event.get("belongsToProfiles"))
 
@@ -1570,7 +1571,7 @@ class AulaApiClient:
             start_datetime=self._parse_date(event.get("startDateTime")),
             end_datetime=self._parse_date(event.get("endDateTime")),
             teacher_name=teacher.get("teacherName", ""),
-            has_substitute=has_substitute,
+            has_substitute=lesson_status == "substitute",
             substitute_name=substitute.get("teacherName"),
             teacher_names=_teacher_names(lesson, "primaryTeacher"),
             substitute_names=_teacher_names(lesson, "substituteTeacher"),
@@ -1578,6 +1579,7 @@ class AulaApiClient:
             belongs_to=next(iter(profiles), None),
             belongs_to_profiles=profiles,
             event_type=event.get("type"),
+            lesson_status=lesson_status,
             _raw=event,
         )
 

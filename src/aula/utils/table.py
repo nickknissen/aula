@@ -17,6 +17,12 @@ class CalendarTableData(TypedDict):
     matrix: list[list[str]]
 
 
+def event_label(event: CalendarEvent) -> str:
+    """The event's title, marked when the lesson is cancelled."""
+    title = event.title or "Untitled"
+    return f"{title} (cancelled)" if event.is_cancelled else title
+
+
 def build_calendar_table(events: list[CalendarEvent]) -> CalendarTableData:
     """
     Build a calendar table structure: columns are dates, rows are event start times.
@@ -42,7 +48,7 @@ def build_calendar_table(events: list[CalendarEvent]) -> CalendarTableData:
         for date in dates:
             evs = slot_events[slot].get(date, [])
             if evs:
-                row.append(", ".join(e.title for e in evs))
+                row.append(", ".join(event_label(e) for e in evs))
             else:
                 row.append("")
         matrix.append(row)

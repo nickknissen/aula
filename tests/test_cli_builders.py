@@ -1,6 +1,7 @@
 """The data-building halves of the CLI commands, called without Click."""
 
 import datetime
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
@@ -59,6 +60,14 @@ def test_event_slot_lines_merge_events_that_share_a_timeslot():
     lines = _event_slot_lines([_event("Musik", 10), _event("Dansk", 8), _event("Matematik", 8)])
 
     assert lines == ["- 08:00–09:00  Dansk / Matematik", "- 10:00–11:00  Musik"]
+
+
+def test_event_slot_lines_mark_a_cancelled_lesson():
+    cancelled = replace(_event("Dansk", 8), lesson_status="cancelled")
+
+    lines = _event_slot_lines([cancelled, _event("Matematik", 8)])
+
+    assert lines == ["- 08:00–09:00  Dansk (cancelled) / Matematik"]
 
 
 def test_week_bounds_run_from_monday_to_friday_night():
