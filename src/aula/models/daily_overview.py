@@ -33,6 +33,16 @@ class DailyOverview(AulaDataClass):
     self_decider_end_time: str | None = None
     _raw: dict[str, Any] | None = field(default=None, repr=False)
 
+    @property
+    def planned_entry_time(self) -> str | None:
+        """The entry time, or None when Aula only filled in a placeholder."""
+        return None if self.is_default_entry_time else self.entry_time
+
+    @property
+    def planned_exit_time(self) -> str | None:
+        """The exit time, or None when Aula only filled in a placeholder."""
+        return None if self.is_default_exit_time else self.exit_time
+
     @classmethod
     def from_dict(cls, raw_data: dict[str, Any]) -> DailyOverview:
         inst_data = raw_data.get("institutionProfile")

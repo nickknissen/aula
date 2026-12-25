@@ -43,6 +43,16 @@ class DayTemplate(AulaDataClass):
     self_decider_end_time: str | None = None
     _raw: dict | None = field(default=None, repr=False)
 
+    @property
+    def planned_entry_time(self) -> str | None:
+        """The entry time, or None when Aula only filled in a placeholder."""
+        return None if self.is_default_entry_time else self.entry_time
+
+    @property
+    def planned_exit_time(self) -> str | None:
+        """The exit time, or None when Aula only filled in a placeholder."""
+        return None if self.is_default_exit_time else self.exit_time
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DayTemplate:
         sta_data = data.get("spareTimeActivity")
