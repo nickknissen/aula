@@ -214,6 +214,11 @@ class PresenceNow:
         return self.overviews.get(child_id) if self.target == self.today else None
 
 
+#: What update-presence sends for a day that has no time at all, as in Aula's app.
+DEFAULT_ENTRY_TIME = "08:00"
+DEFAULT_EXIT_TIME = "16:00"
+
+
 @dataclass
 class CurrentPlan:
     entry_time: str | None
@@ -227,6 +232,15 @@ class CurrentPlan:
     spare_time_activity: SpareTimeActivity | None = None
     repeat_pattern: str | None = None
     repeat_to_date: str | None = None
+    #: The time is Aula's placeholder. It is sent back unchanged, as Aula's app does.
+    is_default_entry_time: bool = False
+    is_default_exit_time: bool = False
+
+    def times_after(self, entry_time: str | None, exit_time: str | None) -> str:
+        """The day's times after a write with these new ones, with ``?`` for a time not set."""
+        entry = "?" if self.is_default_entry_time else self.entry_time or DEFAULT_ENTRY_TIME
+        leave = "?" if self.is_default_exit_time else self.exit_time or DEFAULT_EXIT_TIME
+        return f"{entry_time or _format_time(entry)}-{exit_time or _format_time(leave)}"
 
     def repeat_end(self, until: datetime.date | None, *, no_end: bool = False) -> str | None:
         """The end of a repeating write: ``until``, else the saved plan's own end.
@@ -342,6 +356,8 @@ def current_plan(now: PresenceNow, child_id: int) -> CurrentPlan:
     """The child's plan: the day's template where there is one, else today's overview."""
     tmpl = now.templates.get(child_id)
     ov = now.target_overview(child_id)
+    entry_source = tmpl if tmpl and tmpl.entry_time else ov
+    exit_source = tmpl if tmpl and (tmpl.exit_time or tmpl.self_decider_start_time) else ov
     return CurrentPlan(
         entry_time=(tmpl.entry_time if tmpl else None) or (ov.entry_time if ov else None),
         exit_time=(tmpl.exit_time or tmpl.self_decider_start_time if tmpl else None)
@@ -354,6 +370,8 @@ def current_plan(now: PresenceNow, child_id: int) -> CurrentPlan:
         spare_time_activity=tmpl.spare_time_activity if tmpl else None,
         repeat_pattern=tmpl.repeat_pattern if tmpl else None,
         repeat_to_date=tmpl.repeat_to_date if tmpl else None,
+        is_default_entry_time=bool(entry_source and entry_source.is_default_entry_time),
+        is_default_exit_time=bool(exit_source and exit_source.is_default_exit_time),
     )
 
 
@@ -522,14 +540,14 @@ async def update_presence(
             check_in = _format_time(ov.check_in_time) if ov and ov.check_in_time else "-"
             check_out = _format_time(ov.check_out_time) if ov and ov.check_out_time else "-"
             planned_entry = (
-                _format_time(tmpl.entry_time)
+                _format_time(tmpl.planned_entry_time)
                 if tmpl
-                else _format_time(plan_ov.entry_time if plan_ov else None)
+                else _format_time(plan_ov.planned_entry_time if plan_ov else None)
             )
             planned_exit = (
-                _format_time(tmpl.exit_time)
+                _format_time(tmpl.planned_exit_time)
                 if tmpl
-                else _format_time(plan_ov.exit_time if plan_ov else None)
+                else _format_time(plan_ov.planned_exit_time if plan_ov else None)
             )
             cur_who = tmpl.exit_with if tmpl else (plan_ov.exit_with if plan_ov else None)
             cur_comment = tmpl.comment if tmpl else (plan_ov.comment if plan_ov else None)
@@ -657,15 +675,15 @@ async def update_presence(
 
         for c in children:
             plan = current_plan(now_state, c.id)
-            new_entry = entry_time or _format_time(plan.entry_time)
-            new_exit = exit_time or _format_time(plan.exit_time)
             new_who = api_exit_with if api_exit_with is not None else plan.exit_with
 
-            current_str = f"{_format_time(plan.entry_time)}-{_format_time(plan.exit_time)}"
+            current_entry = None if plan.is_default_entry_time else plan.entry_time
+            current_exit = None if plan.is_default_exit_time else plan.exit_time
+            current_str = f"{_format_time(current_entry)}-{_format_time(current_exit)}"
             if plan.exit_with:
                 current_str += f" ({plan.exit_with})"
 
-            new_str = f"{new_entry}-{new_exit}"
+            new_str = plan.times_after(entry_time, exit_time)
             if new_who:
                 new_str += f" ({new_who})"
 
@@ -696,14 +714,13 @@ async def update_presence(
         success_count = 0
         for c in children:
             plan = current_plan(now_state, c.id)
-            final_exit = exit_time or (_format_time(plan.exit_time) if plan.exit_time else "16:00")
+            final_exit = exit_time or _format_time(plan.exit_time or DEFAULT_EXIT_TIME)
             activity = plan.activity_for(new_pickup_person=api_exit_with is not None)
             try:
                 await client.update_presence_template(
                     institution_profile_id=c.id,
                     by_date=target,
-                    entry_time=entry_time
-                    or (_format_time(plan.entry_time) if plan.entry_time else "08:00"),
+                    entry_time=entry_time or _format_time(plan.entry_time or DEFAULT_ENTRY_TIME),
                     exit_time=final_exit,
                     activity_type=activity,
                     exit_with=api_exit_with if api_exit_with is not None else plan.exit_with,

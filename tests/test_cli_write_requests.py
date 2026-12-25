@@ -360,6 +360,43 @@ class TestUpdatePresence:
         [request] = _posts(http, client, self.METHOD)
         return request.json
 
+    def _preview(self, *args):
+        result = _invoke(update_presence, "--child", "201", "--date", "2026-12-01", *args, "-y")
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def test_sends_a_placeholder_back_as_aulas_app_does_but_shows_it_as_not_set(
+        self, http, presence_client
+    ):
+        """Any other arrival time would save one the guardian never chose."""
+        self._saved_day(
+            presence_client,
+            activityType=0,
+            entryTime="05:00:00",
+            exitTime="23:59:00",
+            isDefaultEntryTime=True,
+            isDefaultExitTime=True,
+        )
+
+        output = self._preview("--exit-time", "14:00")
+
+        [request] = _posts(http, presence_client, self.METHOD)
+        assert request.json["presenceActivity"]["pickup"] == {
+            "entryTime": "05:00",
+            "exitTime": "14:00",
+            "exitWith": "",
+        }
+        assert "Planned:     ? - ?" in output
+        assert "-> ?-14:00" in output
+        assert "05:00" not in output
+
+    def test_shows_the_arrival_time_it_sends_for_a_day_without_one(self, http, presence_client):
+        output = self._preview("--exit-time", "14:00")
+
+        [request] = _posts(http, presence_client, self.METHOD)
+        assert request.json["presenceActivity"]["pickup"]["entryTime"] == "08:00"
+        assert "-> 08:00-14:00" in output
+
     def test_keeps_the_saved_comment_when_none_is_given(self, http, presence_client):
         self._saved_day(presence_client, entryTime="08:00", exitTime="16:00", comment="Svømning")
 
