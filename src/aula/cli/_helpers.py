@@ -22,6 +22,7 @@ from ..utils.output import (
     echo,
     print_error,
 )
+from ..utils.table import event_label
 from ..utils.week import DANISH_WEEKDAYS
 from ..widgets import EasyIQChildrenUnidentified, EasyIQWrongChildSession, WidgetContext
 
@@ -212,7 +213,7 @@ def _event_slot_lines(events: Iterable[CalendarEvent]) -> list[str]:
     lines = []
     for (start_dt, end_dt), evs in sorted(slots.items()):
         time_range = f"{start_dt.strftime('%H:%M')}–{end_dt.strftime('%H:%M')}"
-        titles = " / ".join(dict.fromkeys(ev.title or "Untitled" for ev in evs))
+        titles = " / ".join(dict.fromkeys(event_label(ev) for ev in evs))
         locations = list(dict.fromkeys(ev.location for ev in evs if ev.location))
         teachers = _unique_names(ev.teacher_names for ev in evs)
         substitutes = _unique_names(ev.substitute_names for ev in evs if ev.has_substitute)

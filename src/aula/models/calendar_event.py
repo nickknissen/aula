@@ -36,10 +36,16 @@ class CalendarEvent(AulaDataClass):
     belongs_to_profiles: list[int] = field(default_factory=list)
     #: Aula's row type, e.g. ``lesson``, ``event`` or ``school_home_meeting``.
     event_type: str | None = None
+    #: Aula's lesson status in lower case, e.g. ``normal``, ``substitute`` or ``cancelled``.
+    lesson_status: str | None = None
 
     def __post_init__(self) -> None:
         if not self.belongs_to_profiles and self.belongs_to is not None:
             self.belongs_to_profiles = [self.belongs_to]
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.lesson_status == "cancelled"
 
 
 def merge_duplicate_lessons(events: list[CalendarEvent]) -> list[CalendarEvent]:
@@ -59,6 +65,7 @@ def merge_duplicate_lessons(events: list[CalendarEvent]) -> list[CalendarEvent]:
     The surviving event keeps the first row's ``id`` and ``_raw``; the adults
     from the rows folded into it are collected into ``teacher_names`` and
     ``substitute_names``. ``has_substitute`` is true when any row reported one.
+    The lesson is cancelled only when every row is.
     A new list of new events is returned; the inputs are left untouched.
     Group order follows each lesson's first appearance in ``events``.
     """
@@ -95,6 +102,9 @@ def merge_duplicate_lessons(events: list[CalendarEvent]) -> list[CalendarEvent]:
                 has_substitute=any(e.has_substitute for e in group),
                 teacher_names=teachers,
                 substitute_names=substitutes,
+                lesson_status=next(
+                    (e.lesson_status for e in group if not e.is_cancelled), first.lesson_status
+                ),
             )
         )
 

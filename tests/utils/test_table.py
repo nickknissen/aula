@@ -54,6 +54,16 @@ class TestBuildCalendarTable:
         assert table["slots"] == [time(8, 0)]
         assert table["matrix"] == [["Math"]]
 
+    def test_a_cancelled_lesson_is_marked(self):
+        event = _make_event(
+            title="Math",
+            start=datetime(2026, 3, 2, 8, 0),
+            end=datetime(2026, 3, 2, 9, 0),
+        )
+        event.lesson_status = "cancelled"
+
+        assert build_calendar_table([event])["matrix"] == [["Math (cancelled)"]]
+
     def test_multiple_days(self):
         """Events across different days produce sorted date columns."""
         e1 = _make_event(

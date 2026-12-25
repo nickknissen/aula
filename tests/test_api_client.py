@@ -1757,6 +1757,36 @@ class TestGetCalendarEvents:
         assert events[0].location == "Room 101"
         assert events[0].belongs_to == 100
 
+    @pytest.mark.parametrize(
+        ("status", "lesson_status", "is_cancelled"),
+        [
+            ("cancelled", "cancelled", True),
+            ("CANCELLED", "cancelled", True),
+            ("normal", "normal", False),
+            ("absent", "absent", False),
+            (None, None, False),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_lesson_status(self, client, http, status, lesson_status, is_cancelled):
+        raw_event = {
+            "id": 1,
+            "title": "Dansk",
+            "startDateTime": "2026-03-01T08:00:00+01:00",
+            "endDateTime": "2026-03-01T09:00:00+01:00",
+            "belongsToProfiles": [100],
+            "lesson": {"participants": [], "lessonStatus": status},
+        }
+        http.aula(CALENDAR, ok([raw_event]))
+
+        [event] = await client.get_calendar_events(
+            [100], datetime(2026, 3, 1), datetime(2026, 3, 1)
+        )
+
+        assert event.lesson_status == lesson_status
+        assert event.is_cancelled is is_cancelled
+        assert event.has_substitute is False
+
     @pytest.mark.asyncio
     async def test_empty_events_list(self, client, http):
         """Empty events list returns empty."""
