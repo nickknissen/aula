@@ -1,3 +1,4 @@
+import datetime
 import weakref
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
@@ -9,6 +10,7 @@ from ..http import HttpRequestError
 from ..models import (
     CalendarEvent,
     Child,
+    ClosedDay,
     DocendoWeekPlan,
     Message,
     MessageThread,
@@ -43,6 +45,21 @@ def _resolve_week(week: str | None) -> str:
     if week.isdigit():
         return f"{today.year}-W{int(week)}"
     return week
+
+
+async def _fetch_closed_days(
+    client: AulaApiClient, children: list[Child], first: datetime.date, last: datetime.date
+) -> list[ClosedDay]:
+    """The closed periods at the children's institutions that overlap ``first`` to ``last``."""
+    codes = list(dict.fromkeys(c.institution_code for c in children if c.institution_code))
+    if not codes:
+        return []
+    try:
+        closed_days = await client.get_closed_days(codes)
+    except HttpRequestError as e:
+        _LOGGER.warning("Could not fetch closed days: %s", e)
+        return []
+    return [closed for closed in closed_days if closed.overlaps(first, last)]
 
 
 def _unique_names(name_lists: Iterable[list[str]]) -> list[str]:

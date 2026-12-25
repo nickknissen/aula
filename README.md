@@ -344,6 +344,11 @@ every child it names. Booked parent meetings show at each child's booked slot.
 A cancelled lesson stays in the list. `CalendarEvent.is_cancelled` is true for it, and
 `lesson_status` holds Aula's own value. The calendar and the summaries mark it `(cancelled)`.
 
+`await client.get_closed_days(institution_codes)` returns the periods an institution is
+closed, such as a holiday. The first and last day are both included. The daily summary
+shows a closed day as `Closed` instead of the planned times, because Aula sends planned
+times for closed days too. The weekly summary marks the closed days.
+
 ### Presence
 
 | Command | Description |

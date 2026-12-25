@@ -10,6 +10,7 @@ from ..http import HttpRequestError
 from ..models import (
     CalendarEvent,
     Child,
+    ClosedDay,
     DailyOverview,
     DayTemplate,
     MUTask,
@@ -30,6 +31,7 @@ from ._helpers import (
     UnreadThreads,
     _children_named,
     _event_slot_lines,
+    _fetch_closed_days,
     _fetch_unread_threads,
     _first_available_widget,
     _print_unread_threads,
@@ -45,6 +47,8 @@ class ChildDay:
     overview: DailyOverview | None
     #: The planned times for the day.
     template: DayTemplate | None
+    #: Set when the child's institution is closed that day.
+    closed: ClosedDay | None = None
 
 
 @dataclass
@@ -112,6 +116,8 @@ async def build_daily_summary(
     describes today, so it is fetched only when ``is_today``.
     """
     templates = await _day_templates(client, children, day.date())
+    closed_days = await _fetch_closed_days(client, children, day.date(), day.date())
+    closed_by_institution = {closed.institution_code: closed for closed in closed_days}
 
     child_days = []
     for c in children:
@@ -121,7 +127,8 @@ async def build_daily_summary(
                 overview = await client.get_daily_overview(c.id)
             except HttpRequestError as e:
                 _LOGGER.warning("Could not fetch daily overview for %s: %s", c.name, e)
-        child_days.append(ChildDay(c, overview, templates.get(c.id)))
+        closed = closed_by_institution.get(c.institution_code) if c.institution_code else None
+        child_days.append(ChildDay(c, overview, templates.get(c.id), closed))
 
     try:
         events = await client.get_calendar_events(
@@ -187,6 +194,8 @@ def daily_summary_json(
             entry["overview"] = dict(child_day.overview)
         if child_day.template:
             entry["presence_template"] = dict(child_day.template)
+        if child_day.closed:
+            entry["closed"] = dict(child_day.closed)
         status.append(entry)
     return {
         "date": day.date().isoformat(),
@@ -213,6 +222,13 @@ def _print_child_day(child_day: ChildDay) -> None:
             echo(f"- Location: {ov.location.name}")
         if ov.main_group:
             echo(f"- Group: {ov.main_group.name}")
+
+    if child_day.closed:
+        echo(f"- Closed: {child_day.closed.name}" if child_day.closed.name else "- Closed")
+        if ov is not None and ov.comment:
+            echo(f"- Note: {ov.comment}")
+        echo()
+        return
 
     # Show actual times from daily overview, with planned times as fallback
     if ov is not None and ov.planned_entry_time:

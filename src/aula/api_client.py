@@ -44,6 +44,7 @@ from .models import (
     Child,
     ChildPickupResponsibles,
     ChildPresenceState,
+    ClosedDay,
     Comment,
     CommonFile,
     ConsentResponse,
@@ -2591,6 +2592,32 @@ class AulaApiClient:
         result = state.result(reason)
         self._warn_incomplete("get_common_files", result)
         return _parse_records(result.items, CommonFile.from_dict, "common file", resp.status_code)
+
+    async def get_closed_days(self, institution_codes: list[str]) -> list[ClosedDay]:
+        """Fetch the periods the given institutions (`Child.institution_code`) are closed."""
+        resp = await self._aula_call(
+            "presence.getClosedDays", params={"institutionCodes[]": institution_codes}
+        )
+        institutions = _as_list(
+            _response_data_object(resp).get("institutionClosedDays"),
+            "institutionClosedDays",
+            resp.status_code,
+        )
+        result: list[ClosedDay] = []
+        skipped = _SkippedRecords("closed day")
+        for institution in skipped.objects(institutions):
+            periods = _as_list(
+                get_in(institution, "closedDaysOverview.closedDays"),
+                "closedDays",
+                resp.status_code,
+            )
+            for item in skipped.objects(periods):
+                try:
+                    result.append(ClosedDay.from_dict(item, institution["institutionCode"]))
+                except _RECORD_ERRORS as e:
+                    skipped.add(e, item)
+        skipped.raise_if_none_parsed(result, resp.status_code)
+        return result
 
     async def get_vacation_registrations(self, child_ids: list[int]) -> list[VacationRegistration]:
         """Fetch vacation registrations for the given children.

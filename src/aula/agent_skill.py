@@ -80,13 +80,15 @@ aula --output json daily-summary
 aula --output json daily-summary --child "Barn Et" --date 2026-03-10
 ```
 Returns: `{status, calendar_events, homework_due_today, unread_messages}`
+A child in `status` has `closed` when the institution is closed that day.
+Ignore the child's planned times then.
 
 #### `weekly-summary` — Week at a glance
 ```bash
 aula --output json weekly-summary
 aula --output json weekly-summary --child "Barn Et" --week 10 --provider all
 ```
-Returns: `{week, calendar_events, unread_messages, mu_tasks, meebook_weekplan, ...}`
+Returns: `{week, calendar_events, closed_days, unread_messages, mu_tasks, meebook_weekplan, ...}`
 Providers: `mu_opgaver`, `mu_ugeplan`, `meebook`, `docendo`, `easyiq`, `easyiq_homework`, `all`.
 
 ### Core data commands

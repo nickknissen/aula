@@ -2,7 +2,7 @@ import datetime
 import enum
 import functools
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
 import click
@@ -22,6 +22,7 @@ from ..models import (
     Appointment,
     CalendarEvent,
     Child,
+    ClosedDay,
     DocendoWeekPlan,
     EasyIQHomework,
     MeebookStudentPlan,
@@ -47,6 +48,7 @@ from ._helpers import (
     _docendo_plan_lines,
     _docendo_plans_for_child,
     _event_slot_lines,
+    _fetch_closed_days,
     _fetch_unread_threads,
     _first_available_widget,
     _has_widget,
@@ -73,6 +75,7 @@ class WeeklySummary:
 
     events: list[CalendarEvent]
     unread: UnreadThreads
+    closed_days: list[ClosedDay] = field(default_factory=list)
     widget_error: str | None = None
     mu_tasks: list[MUTask] | None = None
     mu_ugeplan: list[MUWeeklyPerson] | None = None
@@ -136,6 +139,7 @@ async def build_weekly_summary(
     summary = WeeklySummary(
         events=events,
         unread=await _fetch_unread_threads(client, with_messages=with_thread_messages),
+        closed_days=await _fetch_closed_days(client, children, week_start.date(), week_end.date()),
     )
     if not enabled:
         return summary
@@ -247,6 +251,7 @@ def weekly_summary_json(summary: WeeklySummary, week: str, generated: datetime.d
         "week": week,
         "generated": generated.isoformat(),
         "calendar_events": [dict(ev) for ev in summary.events],
+        "closed_days": [dict(closed) for closed in summary.closed_days],
         "unread_messages": [dict(t) for t in summary.unread.threads],
     }
     if summary.mu_tasks is not None:
@@ -268,10 +273,29 @@ def weekly_summary_json(summary: WeeklySummary, week: str, generated: datetime.d
     return result
 
 
-def _print_calendar(events: list[CalendarEvent], week_start: datetime.datetime) -> None:
+def _closed_lines(
+    closed_days: list[ClosedDay], children: list[Child], day: datetime.date
+) -> list[str]:
+    """One line per closure on ``day``, naming the children unless it covers them all."""
+    lines = []
+    for closed in closed_days:
+        if not closed.overlaps(day, day):
+            continue
+        names = [c.name for c in children if c.institution_code == closed.institution_code]
+        line = "- Closed" if len(names) == len(children) else f"- Closed for {', '.join(names)}"
+        lines.append(f"{line}: {closed.name}" if closed.name else line)
+    return lines
+
+
+def _print_calendar(
+    events: list[CalendarEvent],
+    closed_days: list[ClosedDay],
+    children: list[Child],
+    week_start: datetime.datetime,
+) -> None:
     echo("Calendar events")
     echo()
-    if not events:
+    if not events and not closed_days:
         print_empty("calendar events")
         echo()
         return
@@ -282,7 +306,9 @@ def _print_calendar(events: list[CalendarEvent], week_start: datetime.datetime) 
     for day_offset in range(5):
         day = week_start + datetime.timedelta(days=day_offset)
         echo(day.strftime("%A, %d %B"))
-        for line in _event_slot_lines(by_day.get(day.date(), [])) or ["- (no events)"]:
+        lines = _closed_lines(closed_days, children, day.date())
+        lines += _event_slot_lines(by_day.get(day.date(), []))
+        for line in lines or ["- (no events)"]:
             echo(line)
         echo()
 
@@ -462,7 +488,7 @@ async def weekly_summary(ctx, child, week, providers):
         echo(line)
     echo()
 
-    _print_calendar(summary.events, week_start)
+    _print_calendar(summary.events, summary.closed_days, children, week_start)
     _print_unread_threads(summary.unread)
     if summary.widget_error is not None:
         print_error(f"preparing widget call: {summary.widget_error}")

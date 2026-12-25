@@ -1440,6 +1440,7 @@ class TestEasyiqPerChildInstitutionScoping:
         client = self._client([child])
         client.get_widgets = AsyncMock(return_value=[MagicMock(widget_id=WIDGET_EASYIQ_LEGACY)])
         client.get_calendar_events = AsyncMock(return_value=[])
+        client.get_closed_days = AsyncMock(return_value=[])
         client.get_message_threads = AsyncMock(return_value=[])
 
         result = self._run(
@@ -1551,6 +1552,7 @@ class TestEasyiqPerChildInstitutionScoping:
         ]
         client = self._client(children)
         client.get_calendar_events = AsyncMock(return_value=[])
+        client.get_closed_days = AsyncMock(return_value=[])
         client.get_message_threads = AsyncMock(return_value=[])
 
         result = self._run(command, client, monkeypatch, *args, output_format=output_format)
