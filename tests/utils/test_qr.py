@@ -192,6 +192,26 @@ class TestQrInTerminal:
         assert len(self._read_modules(rendered)[0]) == qr.modules_count + 2 * border
         assert qr.border == 1
 
+    @pytest.mark.asyncio
+    async def test_clears_the_old_codes_when_the_window_shrinks(self, monkeypatch, capsys):
+        """The next pair can be shorter, and must not leave old rows below it."""
+        monkeypatch.setattr(qr_module, "_QR_FRAME_SECONDS", 0.01)
+        monkeypatch.setattr(qr_module, "_QR_FIRST_FRAME_SECONDS", 0.01)
+        display = TerminalQRDisplay(header=None, part_label=None)
+
+        self._window(monkeypatch, columns=120, lines=60)
+        display.show(_qr("part-one"), _qr("part-two"))
+        await asyncio.sleep(0.03)
+        self._window(monkeypatch, columns=24, lines=60)
+        display.show(_qr("part-one"), _qr("part-two"))
+        await asyncio.sleep(0.05)
+        out = capsys.readouterr().out
+        display.stop()
+
+        redraws = re.findall(r"\x1b\[(\d+)A(\x1b\[J)?", out)
+        assert len({lines for lines, _ in redraws}) == 2
+        assert all(clear for _, clear in redraws)
+
     def test_plain_output_has_no_escape_codes(self, monkeypatch):
         monkeypatch.setattr(qr_module, "_stdout_is_tty", lambda: False)
 

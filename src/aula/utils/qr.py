@@ -182,7 +182,7 @@ class TerminalQRDisplay:
         lines += [""] * (height - len(lines))
 
         if self._drawn_lines:
-            sys.stdout.write(f"\x1b[{self._drawn_lines}A")
+            sys.stdout.write(f"\x1b[{self._drawn_lines}A\x1b[J")
         for line in lines:
             sys.stdout.write(f"\x1b[2K{line}\n")
         sys.stdout.flush()
