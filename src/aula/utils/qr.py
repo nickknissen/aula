@@ -1,8 +1,10 @@
 """Show the MitID QR codes in a terminal during app login."""
 
 import asyncio
+import copy
 import functools
 import io
+import shutil
 import sys
 
 import click
@@ -10,6 +12,10 @@ import qrcode
 
 _QR_FRAME_SECONDS = 1.0
 _QR_FIRST_FRAME_SECONDS = 2.0
+_QR_STANDARD_BORDER = 4
+# Themes remap the first 16 palette colors, so take white and black from above them.
+_PALETTE_WHITE = 231
+_PALETTE_BLACK = 16
 _DEFAULT_HEADER = (
     "Scan with your MitID app: open it, start the QR scanner, and hold the\n"
     "camera steady on the code below. The code comes in two halves that take\n"
@@ -44,13 +50,41 @@ def _stdout_is_tty() -> bool:
         return False
 
 
-def _render_qr(qr: qrcode.QRCode) -> str:
-    """Render one QR code as a block of terminal text."""
-    if _terminal_draws_blocks():
-        out = io.StringIO()
-        qr.print_ascii(out=out, invert=True)
-        return out.getvalue().rstrip("\n")
-    return "\n".join("".join("##" if cell else "  " for cell in row) for row in qr.get_matrix())
+def _render_qr(qr: qrcode.QRCode, other_lines: int = 0) -> str:
+    """Render one QR code as terminal text that leaves room for ``other_lines``."""
+    if not _terminal_draws_blocks():
+        return "\n".join("".join("##" if cell else "  " for cell in row) for row in qr.get_matrix())
+    if _stdout_is_tty():
+        return _render_colored_qr(_widen_border(qr, other_lines))
+    out = io.StringIO()
+    qr.print_ascii(out=out, invert=True)
+    return out.getvalue().rstrip("\n")
+
+
+def _widen_border(qr: qrcode.QRCode, other_lines: int) -> qrcode.QRCode:
+    """Copy the code with the widest border, up to the standard's, that fits the window."""
+    window = shutil.get_terminal_size()
+    room = min(2 * (window.lines - other_lines) - 1, window.columns)
+    widened = copy.copy(qr)
+    widened.border = min(max((room - qr.modules_count) // 2, 1), _QR_STANDARD_BORDER)
+    return widened
+
+
+def _render_colored_qr(qr: qrcode.QRCode) -> str:
+    """Render two rows of the code per line, with background colors that fill the line."""
+    rows = qr.get_matrix()
+    rows.append([False] * len(rows[0]))
+    return "\n".join(
+        "".join(map(_color_cell, upper, lower, strict=True)) + "\x1b[0m"
+        for upper, lower in zip(rows[::2], rows[1::2], strict=True)
+    )
+
+
+def _color_cell(upper: bool, lower: bool) -> str:
+    background = f"\x1b[48;5;{_PALETTE_BLACK if upper else _PALETTE_WHITE}m"
+    if upper == lower:
+        return f"{background} "
+    return f"{background}\x1b[38;5;{_PALETTE_BLACK if lower else _PALETTE_WHITE}m▄"
 
 
 class TerminalQRDisplay:
@@ -82,7 +116,9 @@ class TerminalQRDisplay:
 
     def show(self, qr1: qrcode.QRCode, qr2: qrcode.QRCode) -> None:
         """Take a fresh pair of codes and keep them on screen."""
-        frames = [_render_qr(qr1), _render_qr(qr2)]
+        cursor_lines = 1
+        other_lines = len(self._header_lines) + len(self._label_lines(1)) + cursor_lines
+        frames = [_render_qr(qr1, other_lines), _render_qr(qr2, other_lines)]
         is_new_pair = frames != self._frames
         self._frames = frames
 

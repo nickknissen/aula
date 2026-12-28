@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 import pytest
 import qrcode
@@ -144,6 +145,57 @@ class TestQrDisplay:
 
         assert rendered.isascii()
         assert "#" in rendered
+
+
+class TestQrInTerminal:
+    """Block characters leave gaps between lines in macOS Terminal, which phones struggle with."""
+
+    @pytest.fixture(autouse=True)
+    def _terminal(self, monkeypatch):
+        monkeypatch.setattr(qr_module, "_stdout_is_tty", lambda: True)
+        monkeypatch.setattr(qr_module, "_terminal_draws_blocks", lambda: True)
+
+    @staticmethod
+    def _window(monkeypatch, columns: int, lines: int) -> None:
+        monkeypatch.setenv("COLUMNS", str(columns))
+        monkeypatch.setenv("LINES", str(lines))
+
+    @staticmethod
+    def _read_modules(rendered: str) -> list[list[bool]]:
+        rows = []
+        for line in rendered.splitlines():
+            cells = re.findall(r"\x1b\[48;5;(\d+)m(?: |\x1b\[38;5;(\d+)m▄)", line)
+            rows.append([upper == "16" for upper, _ in cells])
+            rows.append([(lower or upper) == "16" for upper, lower in cells])
+        return rows
+
+    def test_colors_draw_the_same_code(self, monkeypatch):
+        self._window(monkeypatch, columns=120, lines=60)
+        qr = _qr("part-one")
+
+        modules = self._read_modules(_render_qr(qr))
+
+        qr.border = 4
+        assert modules[:-1] == qr.get_matrix()
+        assert not any(modules[-1])
+
+    @pytest.mark.parametrize(
+        ("columns", "lines", "border"),
+        [(120, 60, 4), (120, 20, 3), (24, 60, 1), (120, 5, 1)],
+    )
+    def test_border_shrinks_to_fit_the_window(self, monkeypatch, columns, lines, border):
+        self._window(monkeypatch, columns=columns, lines=lines)
+        qr = _qr("part-one")
+
+        rendered = _render_qr(qr, other_lines=6)
+
+        assert len(self._read_modules(rendered)[0]) == qr.modules_count + 2 * border
+        assert qr.border == 1
+
+    def test_plain_output_has_no_escape_codes(self, monkeypatch):
+        monkeypatch.setattr(qr_module, "_stdout_is_tty", lambda: False)
+
+        assert "\x1b" not in _render_qr(_qr("part-one"))
 
 
 class TestQrDisplayText:
