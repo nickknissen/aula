@@ -371,6 +371,25 @@ class TestResolveWeek:
         monkeypatch.setattr("aula.cli._helpers.aula_today", lambda: today)
         assert _resolve_week(week) == expected
 
+    @pytest.mark.parametrize(
+        ("today", "week", "expected"),
+        [
+            (datetime.date(2026, 12, 30), "1", "2027-W1"),
+            (datetime.date(2027, 1, 2), "1", "2027-W1"),
+            (datetime.date(2026, 12, 30), "50", "2026-W50"),
+            (datetime.date(2027, 1, 6), "51", "2026-W51"),
+            (datetime.date(2027, 1, 6), "53", "2026-W53"),
+            (datetime.date(2026, 8, 12), "10", "2026-W10"),
+            (datetime.date(2026, 3, 4), "35", "2026-W35"),
+            (datetime.date(2026, 6, 30), "1", "2026-W1"),
+            (datetime.date(2026, 3, 4), "08", "2026-W8"),
+            (datetime.date(2026, 3, 4), "54", "2026-W54"),
+        ],
+    )
+    def test_a_bare_number_is_the_closest_such_week(self, monkeypatch, today, week, expected):
+        monkeypatch.setattr("aula.cli._helpers.aula_today", lambda: today)
+        assert _resolve_week(week) == expected
+
 
 class TestFetchContactPages:
     @pytest.mark.asyncio

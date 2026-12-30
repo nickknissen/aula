@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import weakref
 from collections import defaultdict
@@ -37,14 +38,28 @@ EASYIQ_ERRORS = (HttpRequestError, EasyIQWrongChildSession, EasyIQChildrenUniden
 def _resolve_week(week: str | None) -> str:
     """Resolve a week argument to YYYY-Wn format.
 
-    Accepts None (current week), a bare number like '8', or full 'YYYY-Wn'.
+    Accepts None (current week), a bare number like '8' (the closest such week),
+    or full 'YYYY-Wn'.
     """
-    today = aula_today().isocalendar()
+    today = aula_today()
+    year, current_week, _ = today.isocalendar()
     if week is None:
-        return f"{today.year}-W{today.week}"
+        return f"{year}-W{current_week}"
     if week.isdigit():
-        return f"{today.year}-W{int(week)}"
+        return f"{_closest_year_with_week(int(week), today)}-W{int(week)}"
     return week
+
+
+def _closest_year_with_week(week: int, today: datetime.date) -> int:
+    """The ISO year whose week ``week`` is closest to today, this year if none has it."""
+    this_year, current_week, _ = today.isocalendar()
+    this_monday = datetime.date.fromisocalendar(this_year, current_week, 1)
+    distances: dict[int, datetime.timedelta] = {}
+    for year in (this_year, this_year - 1, this_year + 1):
+        with contextlib.suppress(ValueError):
+            monday = datetime.date.fromisocalendar(year, week, 1)
+            distances[year] = abs(monday - this_monday)
+    return min(distances, key=distances.__getitem__, default=this_year)
 
 
 async def _fetch_closed_days(

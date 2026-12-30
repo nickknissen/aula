@@ -311,6 +311,8 @@ the user unless they ask for it.
 ## Tips
 
 - `--week` accepts a bare number (e.g. `10`) or full ISO format (`2026-W10`).
+  A bare number means the closest such week, which can be in another year.
+  `presence` only takes the full format.
 - Dates are always `YYYY-MM-DD`.
 - `--child` on summary commands does partial, case-insensitive matching.
 - Not all widget providers are available at every school — if a provider
