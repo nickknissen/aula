@@ -2,7 +2,12 @@ import logging
 import time
 from typing import Any
 
-from ..http import HttpClient, HttpResponse, ProviderAuthenticationError
+from ..http import (
+    HttpClient,
+    HttpResponse,
+    ProviderAuthenticationError,
+    ProviderRejectedError,
+)
 from ..utils.diagnostics import compact_payload_for_log, credential_logger
 
 _LOGGER = credential_logger(__name__)
@@ -31,8 +36,9 @@ class ProviderTransport:
     ) -> Any:
         """Send one request and return its JSON body, or ``None`` when it has none.
 
-        Raises :class:`ProviderAuthenticationError` on 401 and 403, and the
-        usual :class:`HttpRequestError` subclasses on any other 4xx or 5xx.
+        Raises :class:`ProviderAuthenticationError` on 401 and 403, the usual
+        errors on 404, 429 and 5xx, and :class:`ProviderRejectedError` on any
+        other 4xx.
         """
         start = time.monotonic()
         resp = await self._http.request(method, url, headers=headers, params=params, json=json)
@@ -79,11 +85,24 @@ class ProviderTransport:
 
     @staticmethod
     def _raise_for_refusal(widget_id: str, resp: HttpResponse) -> None:
-        """Raise ProviderAuthenticationError on 401 and 403, the usual errors otherwise."""
+        """Raise the error that fits a provider's 4xx or 5xx answer."""
         if resp.status_code in (401, 403):
             raise ProviderAuthenticationError(
                 f"Provider refused widget {widget_id} (HTTP {resp.status_code})",
                 resp.status_code,
                 widget_id=widget_id,
             )
+        if 400 <= resp.status_code < 500 and resp.status_code not in (404, 429):
+            raise ProviderRejectedError(
+                f"Provider rejected the request for widget {widget_id} (HTTP {resp.status_code})",
+                resp.status_code,
+                widget_id=widget_id,
+                provider_message=_provider_message(resp.json()),
+            )
         resp.raise_for_status()
+
+
+def _provider_message(body: Any) -> str | None:
+    """Return the explanation in a provider's error body, in the field Meebook uses."""
+    message = body.get("exceptionMessage") if isinstance(body, dict) else None
+    return message if isinstance(message, str) else None

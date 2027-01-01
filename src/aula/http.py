@@ -146,6 +146,33 @@ class ProviderAuthenticationError(HttpRequestError):
         self.widget_id = widget_id
 
 
+class ProviderRejectedError(HttpRequestError):
+    """Raised when a widget provider answers with a 4xx that has no error class of its own.
+
+    ``provider_message`` is the provider's own explanation, when it sent one. It can hold the
+    guardian's UniLogin, so it is not part of the error text.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int,
+        *,
+        widget_id: str,
+        provider_message: str | None = None,
+    ) -> None:
+        super().__init__(message, status_code)
+        self.widget_id = widget_id
+        self.provider_message = provider_message
+
+
+class ProviderLoginRequiredError(ProviderRejectedError):
+    """Raised when the guardian has to log in at the widget provider once.
+
+    The Aula session is unaffected, and a new Aula login does not help.
+    """
+
+
 class AulaConnectionError(HttpRequestError):
     """Raised when a network connection error occurs (timeout, network unreachable, etc).
 

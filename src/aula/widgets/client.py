@@ -30,7 +30,13 @@ from ..const import (
     WIDGET_MEEBOOK,
     WIDGET_SFOWEB,
 )
-from ..http import HttpClient, HttpResponse, ProviderAuthenticationError
+from ..http import (
+    HttpClient,
+    HttpResponse,
+    ProviderAuthenticationError,
+    ProviderLoginRequiredError,
+    ProviderRejectedError,
+)
 from ..models import (
     HOMEWORK_ITEM_TYPES,
     WEEKPLAN_ITEM_TYPES,
@@ -191,6 +197,11 @@ def _is_meebook_jwt_expired(payload: Any) -> bool:
         return False
     message = payload.get("message")
     return isinstance(message, str) and "jwt-token expired" in message.casefold()
+
+
+def _is_meebook_login_required(error: ProviderRejectedError) -> bool:
+    """Return whether Meebook refused because the guardian has never logged in there."""
+    return "logge ind på meebook" in (error.provider_message or "").casefold()
 
 
 def _zero_padded_week(week: str) -> str:
@@ -1231,6 +1242,11 @@ class AulaWidgetsClient:
         week: str,
         session_uuid: str,
     ) -> list[MeebookStudentPlan]:
+        """Return the week's plan for each child.
+
+        Raises :class:`ProviderLoginRequiredError` when the guardian has to log
+        in at Meebook once first.
+        """
         params = {
             "currentWeekNumber": _zero_padded_week(week),
             "userProfile": "guardian",
@@ -1246,13 +1262,24 @@ class AulaWidgetsClient:
                 "sessionUUID": session_uuid,
                 "X-Version": "1.0",
             }
-            return await self._transport.send(
-                WIDGET_MEEBOOK,
-                "get",
-                f"{MEEBOOK_API}/relatedweekplan/all",
-                params=params,
-                headers=headers,
-            )
+            try:
+                return await self._transport.send(
+                    WIDGET_MEEBOOK,
+                    "get",
+                    f"{MEEBOOK_API}/relatedweekplan/all",
+                    params=params,
+                    headers=headers,
+                )
+            except ProviderRejectedError as err:
+                if not _is_meebook_login_required(err):
+                    raise
+                raise ProviderLoginRequiredError(
+                    "Meebook asks the guardian to log in there once "
+                    f"before it shares the weekplan (HTTP {err.status_code})",
+                    err.status_code,
+                    widget_id=err.widget_id,
+                    provider_message=err.provider_message,
+                ) from err
 
         payload = await request_weekplan()
         if _is_meebook_jwt_expired(payload):
