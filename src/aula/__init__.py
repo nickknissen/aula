@@ -26,6 +26,8 @@ from .http import (
     HttpRequestError,
     HttpResponse,
     ProviderAuthenticationError,
+    ProviderLoginRequiredError,
+    ProviderRejectedError,
 )
 from .http_httpx import HttpxHttpClient
 from .models import (
@@ -76,6 +78,8 @@ __all__ = [
     "HttpResponse",
     "HttpxHttpClient",
     "ProviderAuthenticationError",
+    "ProviderLoginRequiredError",
+    "ProviderRejectedError",
     "TerminalQRDisplay",
     "TokenStorage",
     "Profile",

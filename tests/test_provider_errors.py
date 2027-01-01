@@ -5,13 +5,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from aula import AulaAuthenticationError, ProviderAuthenticationError
+from aula import (
+    AulaAuthenticationError,
+    ProviderAuthenticationError,
+    ProviderLoginRequiredError,
+    ProviderRejectedError,
+)
 from aula.api_client import AulaApiClient
 from aula.const import (
     EASYIQ_PORTAL,
     EASYIQ_SWITCHCHILD_PATH,
+    MEEBOOK_API,
     MIN_UDDANNELSE_API,
     WIDGET_EASYIQ_WEEKPLAN,
+    WIDGET_MEEBOOK,
     WIDGET_MIN_UDDANNELSE_TASKS,
 )
 from aula.http import HttpRequestError, HttpResponse
@@ -120,3 +127,50 @@ async def test_an_easyiq_portal_refusal_names_the_easyiq_widget():
 
     assert exc_info.value.widget_id == WIDGET_EASYIQ_WEEKPLAN
     refresh.assert_not_awaited()
+
+
+MEEBOOK_FIRST_LOGIN = (
+    'Support-ID 1 - Da det er første gang du bruger denne funktion med unilogin "guardian-1", '
+    "skal du først logge ind på Meebook."
+)
+
+
+async def _read_meebook(client: AulaApiClient):
+    return await client.widgets.get_meebook_weekplan(
+        child_filter=["barn0001"],
+        institution_filter=["inst-1"],
+        week="2026-W46",
+        session_uuid="session-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_meebook_asking_for_a_first_login_is_told_apart_from_an_aula_login():
+    client, http, refresh = _client()
+    url = f"{MEEBOOK_API}/relatedweekplan/all"
+    http.route(url, HttpResponse(400, {"exceptionMessage": MEEBOOK_FIRST_LOGIN}))
+
+    with pytest.raises(ProviderLoginRequiredError) as exc_info:
+        await _read_meebook(client)
+
+    assert not isinstance(exc_info.value, AulaAuthenticationError)
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.widget_id == WIDGET_MEEBOOK
+    assert exc_info.value.provider_message == MEEBOOK_FIRST_LOGIN
+    assert "guardian-1" not in str(exc_info.value)
+    refresh.assert_not_awaited()
+    assert len(http.requests_to(url)) == 1
+
+
+@pytest.mark.asyncio
+async def test_another_meebook_rejection_is_not_a_login_request():
+    client, http, _ = _client()
+    http.route(
+        f"{MEEBOOK_API}/relatedweekplan/all",
+        HttpResponse(400, {"exceptionMessage": "Ugen findes ikke"}),
+    )
+
+    with pytest.raises(ProviderRejectedError) as exc_info:
+        await _read_meebook(client)
+
+    assert not isinstance(exc_info.value, ProviderLoginRequiredError)

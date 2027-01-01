@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from aula import ProviderAuthenticationError
+from aula import ProviderAuthenticationError, ProviderRejectedError
 from aula.http import AulaNotFoundError, AulaServerError, HttpResponse
 from aula.widgets._transport import ProviderTransport
 from tests.fakes import FakeHttpClient
@@ -66,6 +66,32 @@ async def test_other_failures_keep_their_usual_error_and_are_not_retried(status,
     with pytest.raises(error):
         await transport.send("0030", "get", PROVIDER_URL)
 
+    assert len(http.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "provider_message"),
+    [
+        ({"exceptionMessage": "Ukendt uge for barn0001"}, "Ukendt uge for barn0001"),
+        ({"exceptionMessage": None}, None),
+        ({}, None),
+        (["fejl"], None),
+        (None, None),
+    ],
+)
+async def test_a_rejected_request_keeps_the_providers_message_out_of_the_error_text(
+    body, provider_message
+):
+    transport, http = _transport(HttpResponse(400, body), HttpResponse(200, {}))
+
+    with pytest.raises(ProviderRejectedError) as exc_info:
+        await transport.send("0030", "get", PROVIDER_URL)
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.widget_id == "0030"
+    assert exc_info.value.provider_message == provider_message
+    assert "barn0001" not in str(exc_info.value)
     assert len(http.requests) == 1
 
 
