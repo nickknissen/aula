@@ -14,6 +14,7 @@ EASYIQ_API = "https://api.easyiqcloud.dk/api/aula"
 EASYIQ_PORTAL = "https://skoleportal.easyiqcloud.dk"
 EASYIQ_CALENDAR_PATH = "/Calendar/CalendarGetWeekplanEvents"
 EASYIQ_HOMEWORK_PATH = "/AulaHuskeliste/GetWeekplanEvents"
+EASYIQ_WEEKPLAN_TEXT_PATH = "/Calendar/WeekPlan"
 EASYIQ_CHILDREN_PATH = "/Aula/GetChildren"
 # The portal's controllers need the session cookies this sets; the Aula widget
 # token on its own is not enough.
